@@ -1,0 +1,572 @@
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import sharp from "sharp";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { RateLimitedError } from "../src/errors.js";
+import type { Automations, FlowBackend } from "../src/mcp/backend.js";
+import { ProjectRequiredError } from "../src/mcp/backend.js";
+import { MediaCatalog } from "../src/mcp/catalog.js";
+import { AliasRegistry } from "../src/mcp/registry.js";
+import { createGflowMcp } from "../src/mcp/server.js";
+import type { FlowAutomation, FlowJobResult, ProjectMedia } from "../src/flow/types.js";
+
+const PROJECT = "11111111-2222-4333-8444-555555555555";
+const OTHER_PROJECT = "99999999-2222-4333-8444-555555555555";
+const U = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const WORDS = ["alpha", "bravo", "cobalt", "delta", "ember", "fjord"];
+
+const hasFfmpeg = ((): boolean => {
+  try {
+    execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+let sampleMp4: string;
+
+beforeAll(async () => {
+  if (!hasFfmpeg) return;
+  const dir = await mkdtemp(join(tmpdir(), "gflow-mp4-"));
+  sampleMp4 = join(dir, "sample.mp4");
+  execFileSync(
+    "ffmpeg",
+    ["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=10", "-pix_fmt", "yuv420p", sampleMp4],
+    { stdio: "ignore" }
+  );
+});
+
+async function writePng(path: string, width = 800, height = 600): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(
+    path,
+    await sharp({ create: { width, height, channels: 3, background: { r: 200, g: 40, b: 40 } } }).png().toBuffer()
+  );
+}
+
+interface Harness {
+  call(name: string, args?: Record<string, unknown>): Promise<{ text: string; isError: boolean; raw: Awaited<ReturnType<Client["callTool"]>> }>;
+  state: {
+    project: string | undefined;
+    scan: { media: ProjectMedia[]; complete: boolean };
+    mediaCounter: number;
+    runCalls: Array<Record<string, unknown>>;
+    gate?: Promise<void>;
+    failWith?: Error;
+    scenes: Array<{ id: string; name?: string }>;
+  };
+  registry: AliasRegistry;
+  catalog: MediaCatalog;
+  outRoot: string;
+  client: Client;
+}
+
+const open: Client[] = [];
+afterEach(async () => {
+  while (open.length) await open.pop()?.close();
+});
+
+async function harness(options: { visualTools?: boolean; project?: string | undefined } = {}): Promise<Harness> {
+  const outRoot = await mkdtemp(join(tmpdir(), "gflow-out-"));
+  const state: Harness["state"] = {
+    project: "project" in options ? options.project : PROJECT,
+    scan: { media: [], complete: true },
+    mediaCounter: 100,
+    runCalls: [],
+    scenes: []
+  };
+
+  const flow: FlowAutomation = {
+    async runJob({ job, outDir }): Promise<FlowJobResult> {
+      state.runCalls.push(job as unknown as Record<string, unknown>);
+      await state.gate;
+      if (state.failWith) throw state.failWith;
+      const mediaId = U(state.mediaCounter++);
+      const isVideo = job.type === "video";
+      const path = join(outDir, `${job.id}-001.${isVideo ? "mp4" : "png"}`);
+      if (isVideo) {
+        await mkdir(outDir, { recursive: true });
+        await copyFile(sampleMp4, path);
+      } else {
+        await writePng(path);
+      }
+      const metadataPath = join(outDir, `${job.id}-001.json`);
+      await writeFile(metadataPath, "{}");
+      return {
+        jobId: job.id,
+        artifacts: [{ path, metadataPath, mediaId, type: job.type }],
+        flowUrl: `https://labs.google/fx/tools/flow/project/${state.project}`
+      };
+    }
+  };
+
+  const automations: Automations = {
+    flow,
+    characters: {
+      async createCharacter(input) {
+        return { name: input.name, flowUrl: "x" };
+      },
+      async listCharacters() {
+        return [{ name: "Merlin" }, { name: "Arthur" }];
+      }
+    },
+    edit: {
+      async listProjectMedia() {
+        return state.scan.media;
+      },
+      async editMedia(input) {
+        const mediaId = U(state.mediaCounter++);
+        const path = join(input.outDir, `edit-${mediaId.slice(-4)}-001.png`);
+        await writePng(path);
+        const metadataPath = path.replace(/\.png$/, ".json");
+        await writeFile(metadataPath, "{}");
+        return { mediaId: input.mediaId, artifacts: [{ path, metadataPath, mediaId, type: "image" }], flowUrl: "x" };
+      }
+    },
+    scenes: {
+      async listScenes() {
+        return state.scenes;
+      },
+      async extendScene(input) {
+        const sceneId = input.scene ?? U(700);
+        const path = join(input.outDir, `${input.id}-001.mp4`);
+        await mkdir(input.outDir, { recursive: true });
+        await copyFile(sampleMp4, path);
+        const metadataPath = path.replace(/\.mp4$/, ".json");
+        await writeFile(metadataPath, "{}");
+        return { sceneId, totalDuration: "0:15", artifacts: [{ path, metadataPath }], flowUrl: "x" };
+      }
+    },
+    agent: {
+      async runAgent() {
+        throw new Error("unused");
+      },
+      async applySettings() {},
+      async addInstruction() {},
+      async listInstructions() {
+        return [];
+      },
+      async clearInstructions() {}
+    }
+  };
+
+  const backend: FlowBackend = {
+    automations: async () => automations,
+    activeProjectId: async () => state.project,
+    setProject: async (idOrName) => {
+      state.project = idOrName;
+      return idOrName;
+    },
+    ensureProject: async () => {
+      if (!state.project) throw new ProjectRequiredError();
+      return state.project;
+    },
+    scanMedia: async () => state.scan,
+    screenshot: async () => sharp({ create: { width: 1280, height: 800, channels: 3, background: "#336699" } }).png().toBuffer(),
+    close: async () => undefined
+  };
+
+  const registry = new AliasRegistry({ words: WORDS });
+  const catalog = new MediaCatalog();
+  const { server } = createGflowMcp({ backend, registry, catalog, outRoot, visualTools: options.visualTools ?? true });
+
+  const client = new Client({ name: "test", version: "0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  open.push(client);
+
+  const call: Harness["call"] = async (name, args = {}) => {
+    const raw = await client.callTool({ name, arguments: args });
+    const content = raw.content as Array<{ type: string; text?: string }>;
+    const text = content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+    return { text, isError: raw.isError === true, raw };
+  };
+  return { call, state, registry, catalog, outRoot, client };
+}
+
+/** Submit a job, wait for it, return the finished get_job text. */
+async function runToCompletion(h: Harness, tool: string, args: Record<string, unknown>): Promise<string> {
+  const queued = await h.call(tool, args);
+  expect(queued.isError, queued.text).toBe(false);
+  const id = queued.text.split(" ")[0];
+  const done = await h.call("get_job", { job: id, wait: 20 });
+  return done.text;
+}
+
+describe("tool surface", () => {
+  it("exposes the expected tools, and only the opt-in visual tools when enabled", async () => {
+    const withVisual = await harness({ visualTools: true });
+    const names = (await withVisual.client.listTools()).tools.map((t) => t.name).sort();
+    expect(names).toEqual(
+      ["create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "project", "resume_queue", "screenshot", "view_media"].sort()
+    );
+
+    const without = await harness({ visualTools: false });
+    const textOnly = (await without.client.listTools()).tools.map((t) => t.name);
+    expect(textOnly).not.toContain("view_media");
+    expect(textOnly).not.toContain("screenshot");
+    expect(textOnly).toContain("generate_image");
+  });
+
+  it("ships server instructions that steer Claude away from pulling images", async () => {
+    const h = await harness();
+    const instructions = h.client.getInstructions() ?? "";
+    expect(instructions).toContain("never inside prompt text");
+    expect(instructions).toContain("view_media/screenshot");
+  });
+
+  it("keeps tool descriptions short (context budget)", async () => {
+    const h = await harness();
+    const tools = (await h.client.listTools()).tools;
+    const total = tools.reduce((sum, t) => sum + (t.description?.length ?? 0), 0);
+    expect(total).toBeLessThan(3600); // ~900 tokens for all descriptions
+    for (const t of tools) expect((t.description ?? "").length).toBeLessThan(400);
+  });
+});
+
+describe("generation lifecycle", () => {
+  it("queues, completes, aliases the result, and renames files to <alias>.<ext>", async () => {
+    const h = await harness();
+    const queued = await h.call("generate_image", { prompt: "a quiet harbor at dawn", ratio: "16:9" });
+    expect(queued.text).toBe("j1 queued (image)");
+
+    const done = await h.call("get_job", { job: "j1", wait: 20 });
+    const [header, line] = done.text.split("\n");
+    expect(header).toMatch(/^j1 done \d+s$/);
+    expect(line).toMatch(/^alpha {2}image {2}.*alpha\.png$/);
+    expect(existsSync(join(h.outRoot, PROJECT.slice(0, 8), "alpha.png"))).toBe(true);
+    expect(existsSync(join(h.outRoot, PROJECT.slice(0, 8), "alpha.json"))).toBe(true);
+
+    // job parameters reached the automation layer
+    expect(h.state.runCalls[0]).toMatchObject({ type: "image", prompt: "a quiet harbor at dawn", ratio: "16:9", outputs: 1 });
+    // the catalog remembers what it was made from
+    expect(h.catalog.get(PROJECT, h.registry.resolve(PROJECT, "alpha"))).toMatchObject({ type: "image", prompt: "a quiet harbor at dawn" });
+  });
+
+  it("never leaks the media UUID into tool output", async () => {
+    const h = await harness();
+    const output = await runToCompletion(h, "generate_image", { prompt: "x" });
+    expect(output).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+  });
+
+  it("reports queue position and runs jobs strictly one at a time", async () => {
+    const h = await harness();
+    let release!: () => void;
+    h.state.gate = new Promise<void>((resolve) => (release = resolve));
+
+    const first = await h.call("generate_image", { prompt: "one" });
+    const second = await h.call("generate_image", { prompt: "two" });
+    expect(first.text).toBe("j1 queued (image)");
+    expect(second.text).toBe("j2 queued (image), 1 ahead");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.state.runCalls).toHaveLength(1);
+
+    const running = await h.call("get_job", { job: "j1" });
+    expect(running.text).toMatch(/^j1 running \d+s$/);
+
+    release();
+    const done = await h.call("get_job", { job: "j2", wait: 20 });
+    expect(done.text).toMatch(/^j2 done/);
+    expect(h.state.runCalls).toHaveLength(2);
+  });
+
+  it("generates video with duration, and resolves start_frame from an alias to its local file", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "first frame art" }); // alpha
+    const done = await runToCompletion(h, "generate_video", {
+      prompt: "slow dolly",
+      duration: 8,
+      ratio: "16:9",
+      start_frame: "alpha"
+    });
+    expect(done).toMatch(/bravo {2}video .*bravo\.mp4/);
+    const call = h.state.runCalls[1];
+    expect(call).toMatchObject({ type: "video", duration: 8 });
+    expect(String(call.startFrame)).toMatch(/alpha\.png$/);
+    expect(existsSync(String(call.startFrame))).toBe(true);
+  });
+
+  it("rejects an unknown start_frame immediately instead of failing minutes later", async () => {
+    const h = await harness();
+    const res = await h.call("generate_video", { prompt: "x", start_frame: "nonsense" });
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain("not a known media alias");
+    expect(h.state.runCalls).toHaveLength(0);
+  });
+
+  it("edit_media resolves the alias to the real media id and aliases the new result", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "base" }); // alpha -> U(100)
+    const done = await runToCompletion(h, "edit_media", { media: "alpha", prompt: "make it night" });
+    expect(done).toMatch(/bravo {2}image/);
+  });
+
+  it("extend_scene requires exactly one of media/scene and aliases the scene", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_video", { prompt: "base clip" }); // alpha
+    const neither = await h.call("extend_scene", { prompts: ["x"] });
+    expect(neither.isError).toBe(true);
+    expect(neither.text).toContain("exactly one");
+    const both = await h.call("extend_scene", { media: "alpha", scene: "bravo", prompts: ["x"] });
+    expect(both.isError).toBe(true);
+
+    const done = await runToCompletion(h, "extend_scene", { media: "alpha", prompts: ["the camera pulls back"] });
+    expect(done).toContain("scene bravo 0:15");
+    expect(existsSync(join(h.outRoot, PROJECT.slice(0, 8), "bravo.mp4"))).toBe(true);
+  });
+});
+
+describe("prompt guard", () => {
+  it("blocks a live alias inside a prompt, and force overrides", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "base" }); // alias alpha is now live
+    const blocked = await h.call("generate_image", { prompt: "in the style of alpha" });
+    expect(blocked.isError).toBe(true);
+    expect(blocked.text).toContain("PROMPT_CONTAINS_ALIAS");
+    expect(blocked.text).toContain('"alpha"');
+    expect(h.state.runCalls).toHaveLength(1); // nothing was submitted
+
+    const forced = await h.call("generate_image", { prompt: "in the style of alpha", force: true });
+    expect(forced.isError).toBe(false);
+  });
+
+  it("also guards extend_scene prompts and edit prompts", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_video", { prompt: "clip" }); // alpha
+    expect((await h.call("extend_scene", { media: "alpha", prompts: ["go to alpha"] })).isError).toBe(true);
+    expect((await h.call("edit_media", { media: "alpha", prompt: "like alpha" })).isError).toBe(true);
+  });
+});
+
+describe("projects", () => {
+  it("requires a project and says how to get one", async () => {
+    const h = await harness({ project: undefined });
+    const res = await h.call("generate_image", { prompt: "x" });
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain("PROJECT_REQUIRED");
+    expect(res.text).toContain("project(set");
+  });
+
+  it("keeps alias tables separate per project", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "a" }); // alpha in PROJECT
+    h.state.project = OTHER_PROJECT;
+    const other = await runToCompletion(h, "generate_image", { prompt: "b" });
+    expect(other).toMatch(/alpha {2}image/); // same word, different project, independent table
+    const missing = await h.call("edit_media", { media: "bravo", prompt: "x" });
+    expect(missing.text).toContain("not a known media alias");
+  });
+
+  it("project() reports state; set switches only when idle", async () => {
+    const h = await harness();
+    const status = await h.call("project");
+    expect(status.text).toContain(`project ${PROJECT.slice(0, 8)}`);
+    expect(status.text).toContain("queue idle");
+
+    let release!: () => void;
+    h.state.gate = new Promise<void>((resolve) => (release = resolve));
+    await h.call("generate_image", { prompt: "busy" });
+    await new Promise((r) => setTimeout(r, 20));
+    const refused = await h.call("project", { set: OTHER_PROJECT });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("QUEUE_BUSY");
+    release();
+    await h.call("get_job", { job: "j1", wait: 20 });
+
+    const switched = await h.call("project", { set: OTHER_PROJECT });
+    expect(switched.text).toContain(OTHER_PROJECT.slice(0, 8));
+  });
+});
+
+describe("list", () => {
+  it("scans when empty, then serves compact cached lines including prompts", async () => {
+    const h = await harness();
+    h.state.scan = {
+      complete: true,
+      media: [
+        { id: U(1), type: "image", src: "s", name: "Harbor" },
+        { id: U(2), type: "video", src: "s" }
+      ]
+    };
+    const first = await h.call("list");
+    expect(first.text.split("\n")[0]).toBe(`1-2 of 2 · project ${PROJECT.slice(0, 8)}`);
+    expect(first.text).toContain('alpha  image  "Harbor"');
+    expect(first.text).toContain("bravo  video");
+
+    // generated media shows its prompt
+    await runToCompletion(h, "generate_image", { prompt: "a lighthouse in fog" });
+    const second = await h.call("list", { type: "image" });
+    expect(second.text).toContain('"a lighthouse in fog"');
+    expect(second.text).not.toContain("bravo");
+  });
+
+  it("paginates with limit/offset", async () => {
+    const h = await harness();
+    h.state.scan = { complete: true, media: [1, 2, 3, 4].map((n) => ({ id: U(n), type: "image" as const, src: "s" })) };
+    const page = await h.call("list", { limit: 2, offset: 2 });
+    expect(page.text.split("\n")[0]).toMatch(/^3-4 of 4/);
+    expect(page.text.split("\n")).toHaveLength(3);
+  });
+
+  it("a complete refresh retires aliases for media that vanished; an incomplete one never does", async () => {
+    const h = await harness();
+    h.state.scan = { complete: true, media: [{ id: U(1), type: "image", src: "s" }, { id: U(2), type: "image", src: "s" }] };
+    await h.call("list"); // alpha=U1, bravo=U2
+
+    h.state.scan = { complete: false, media: [{ id: U(2), type: "image", src: "s" }] };
+    const partial = await h.call("list", { refresh: true });
+    expect(partial.text).toContain("may be incomplete");
+    expect(h.registry.resolve(PROJECT, "alpha")).toBe(U(1)); // an incomplete scan must not retire anything
+
+    h.state.scan = { complete: true, media: [{ id: U(2), type: "image", src: "s" }] };
+    const full = await h.call("list", { refresh: true });
+    expect(full.text).toContain("1 no longer in Flow");
+    const dead = await h.call("edit_media", { media: "alpha", prompt: "x" });
+    expect(dead.isError).toBe(true);
+    expect(dead.text).toContain("no longer exists");
+  });
+
+  it("serves a cached view instead of blocking while a job is running", async () => {
+    const h = await harness();
+    h.state.scan = { complete: true, media: [{ id: U(1), type: "image", src: "s" }] };
+    await h.call("list"); // populate cache
+
+    let release!: () => void;
+    h.state.gate = new Promise<void>((resolve) => (release = resolve));
+    await h.call("generate_image", { prompt: "long job" });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const started = Date.now();
+    const cached = await h.call("list", { refresh: true });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(cached.text).toContain("cached view");
+    release();
+  });
+
+  it("lists scenes with aliases and characters by name", async () => {
+    const h = await harness();
+    h.state.scenes = [{ id: U(5), name: "Garden story" }];
+    expect((await h.call("list", { kind: "scenes" })).text).toBe("alpha  Garden story");
+    expect((await h.call("list", { kind: "characters" })).text).toBe("Merlin\nArthur");
+  });
+});
+
+describe("failure handling", () => {
+  it("surfaces a failed job with its code and keeps the queue usable", async () => {
+    const h = await harness();
+    h.state.failWith = Object.assign(new Error("Flow blocked this generation: policy"), { code: "GENERATION_BLOCKED" });
+    const failed = await runToCompletion(h, "generate_image", { prompt: "no" });
+    expect(failed).toBe("j1 failed GENERATION_BLOCKED: Flow blocked this generation: policy");
+
+    h.state.failWith = undefined;
+    expect(await runToCompletion(h, "generate_image", { prompt: "yes" })).toMatch(/^j2 done/);
+  });
+
+  it("halts the queue on rate limiting, skips queued jobs, and resumes on request", async () => {
+    const h = await harness();
+    let release!: () => void;
+    h.state.gate = new Promise<void>((resolve) => (release = resolve));
+    h.state.failWith = new RateLimitedError("slow down");
+
+    await h.call("generate_image", { prompt: "one" });
+    await h.call("generate_image", { prompt: "two" });
+    release();
+    const second = await h.call("get_job", { job: "j2", wait: 20 });
+    expect(second.text).toContain("QUEUE_HALTED");
+
+    const tryAgain = await h.call("generate_image", { prompt: "three" });
+    expect(tryAgain.text).toContain("queue halted (RATE_LIMITED)");
+
+    expect((await h.call("resume_queue")).text).toContain("was halted: RATE_LIMITED");
+    h.state.failWith = undefined;
+    const ok = await h.call("get_job", { job: "j4", wait: 20 });
+    expect(ok.text).not.toContain("halted");
+  });
+
+  it("get_job on an unknown id explains that jobs reset on restart", async () => {
+    const h = await harness();
+    const res = await h.call("get_job", { job: "j99" });
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain("restarts");
+  });
+});
+
+describe("visual tools (opt-in)", () => {
+  it("view_media returns one small JPEG plus a caption, not the full-size file", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "red square" });
+    const res = await h.call("view_media", { media: "alpha", max_dim: 256 });
+    const content = res.raw.content as Array<{ type: string; data?: string; mimeType?: string; text?: string }>;
+    const image = content.find((c) => c.type === "image");
+    expect(image?.mimeType).toBe("image/jpeg");
+    const meta = await sharp(Buffer.from(image?.data ?? "", "base64")).metadata();
+    expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBeLessThanOrEqual(256);
+    expect(content.find((c) => c.type === "text")?.text).toBe("alpha");
+    // far smaller than the 800x600 original
+    expect((image?.data ?? "").length).toBeLessThan(20000);
+  });
+
+  it("several media become ONE contact-sheet image with a numbered caption", async () => {
+    const h = await harness();
+    for (const p of ["a", "b", "c"]) await runToCompletion(h, "generate_image", { prompt: p });
+    const res = await h.call("view_media", { media: ["alpha", "bravo", "cobalt"], max_dim: 400 });
+    const content = res.raw.content as Array<{ type: string; data?: string; text?: string }>;
+    expect(content.filter((c) => c.type === "image")).toHaveLength(1);
+    expect(content.find((c) => c.type === "text")?.text).toBe("1=alpha 2=bravo 3=cobalt");
+  });
+
+  it.runIf(hasFfmpeg)("view_media on a video extracts N frames into one image", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_video", { prompt: "clip" });
+    const res = await h.call("view_media", { media: "alpha", frames: 4, max_dim: 400 });
+    expect(res.isError).toBe(false);
+    const content = res.raw.content as Array<{ type: string; data?: string; text?: string }>;
+    expect(content.filter((c) => c.type === "image")).toHaveLength(1);
+    expect(content.find((c) => c.type === "text")?.text).toBe("alpha: 4 frames, in order");
+  });
+
+  it("refuses media that has no local file instead of guessing", async () => {
+    const h = await harness();
+    h.state.scan = { complete: true, media: [{ id: U(1), type: "image", src: "s" }] };
+    await h.call("list");
+    const res = await h.call("view_media", { media: "alpha" });
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain("NO_LOCAL_FILE");
+  });
+
+  it("screenshot returns a downscaled JPEG", async () => {
+    const h = await harness();
+    const res = await h.call("screenshot", { max_dim: 320 });
+    const content = res.raw.content as Array<{ type: string; data?: string }>;
+    const image = content.find((c) => c.type === "image");
+    const meta = await sharp(Buffer.from(image?.data ?? "", "base64")).metadata();
+    expect(meta.format).toBe("jpeg");
+    expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBeLessThanOrEqual(320);
+  });
+});
+
+describe("context discipline", () => {
+  it("generation and list tools never return image content", async () => {
+    const h = await harness();
+    const queued = await h.call("generate_image", { prompt: "x" });
+    const done = await h.call("get_job", { job: "j1", wait: 20 });
+    const listed = await h.call("list");
+    for (const res of [queued, done, listed]) {
+      const content = res.raw.content as Array<{ type: string }>;
+      expect(content.every((c) => c.type === "text")).toBe(true);
+    }
+  });
+
+  it("a finished job's text is tiny", async () => {
+    const h = await harness();
+    const output = await runToCompletion(h, "generate_image", { prompt: "x" });
+    expect(output.length).toBeLessThan(160);
+    expect(await readFile(join(h.outRoot, PROJECT.slice(0, 8), "alpha.png"))).toBeInstanceOf(Buffer);
+  });
+});
