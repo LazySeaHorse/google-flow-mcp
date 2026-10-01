@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, readlink, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -170,11 +171,22 @@ export function buildBrowserLaunchOptions(options: BrowserSessionOptions): Brows
 // Path to the real Google Chrome binary. Driving the genuine Chrome over CDP (rather than
 // a Playwright-spawned context) is what stops Google from challenging an already signed-in
 // session with a fresh 2FA check. Override with GFLOW_CHROME_PATH if Chrome lives elsewhere.
-export function resolveChromeExecutable(runtimePlatform: NodeJS.Platform = process.platform): string {
-  const override = process.env.GFLOW_CHROME_PATH;
+export function resolveChromeExecutable(
+  runtimePlatform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  fileExists: (path: string) => boolean = existsSync
+): string {
+  const override = env.GFLOW_CHROME_PATH;
   if (override) return override;
   if (runtimePlatform === "darwin") return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-  if (runtimePlatform === "win32") return "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+  if (runtimePlatform === "win32") {
+    // Chrome installs per-user (%LOCALAPPDATA%) or machine-wide (64-bit / 32-bit Program Files).
+    const suffix = "Google\\Chrome\\Application\\chrome.exe";
+    const candidates = [env.LOCALAPPDATA, env.PROGRAMFILES ?? "C:\\Program Files", env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)"]
+      .filter((base): base is string => Boolean(base))
+      .map((base) => `${base}\\${suffix}`);
+    return candidates.find(fileExists) ?? `${env.PROGRAMFILES ?? "C:\\Program Files"}\\${suffix}`;
+  }
   return "google-chrome";
 }
 

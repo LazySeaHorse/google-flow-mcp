@@ -140,6 +140,15 @@ describe("resolveChromeExecutable", () => {
     expect(resolveChromeExecutable("linux")).toBe("google-chrome");
   });
 
+  it("finds a per-user or x86 Chrome on Windows, preferring the first that exists", () => {
+    const env = { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local", PROGRAMFILES: "C:\\Program Files", "PROGRAMFILES(X86)": "C:\\Program Files (x86)" };
+    const user = "C:\\Users\\u\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe";
+    const x86 = "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe";
+    expect(resolveChromeExecutable("win32", env, (p) => p === user)).toBe(user);
+    expect(resolveChromeExecutable("win32", env, (p) => p === x86)).toBe(x86);
+    expect(resolveChromeExecutable("win32", env, () => false)).toBe("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");
+  });
+
   it("honours the GFLOW_CHROME_PATH override", () => {
     const previous = process.env.GFLOW_CHROME_PATH;
     process.env.GFLOW_CHROME_PATH = "/custom/chrome";
