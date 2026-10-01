@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, readlink, rm } from "node:fs/promises";
+import { lstat, mkdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
@@ -76,12 +76,48 @@ export async function clearStaleSingletonLock(profileDir: string): Promise<boole
   return true;
 }
 
+const CHROME_PID_FILE = "gflow-chrome.pid";
+
+async function recordChromePid(profileDir: string, pid: number | undefined): Promise<void> {
+  if (pid === undefined) return;
+  await writeFile(join(profileDir, CHROME_PID_FILE), String(pid), "utf8");
+}
+
+export async function readRecordedChromePid(profileDir: string): Promise<number | undefined> {
+  try {
+    const pid = Number.parseInt(await readFile(join(profileDir, CHROME_PID_FILE), "utf8"), 10);
+    return Number.isNaN(pid) ? undefined : pid;
+  } catch {
+    return undefined;
+  }
+}
+
+// Ask a Chrome root process to quit. On Windows process.kill() is TerminateProcess (a hard
+// kill that skips the cookie flush), so use taskkill: without /F it posts WM_CLOSE, which is
+// the graceful close; /F /T is the last resort and also takes the child processes.
+async function terminateChrome(pid: number, force: boolean, platform: NodeJS.Platform = process.platform): Promise<void> {
+  try {
+    if (platform === "win32") {
+      await execFileAsync("taskkill", force ? ["/PID", String(pid), "/F", "/T"] : ["/PID", String(pid)]);
+    } else {
+      process.kill(pid, force ? "SIGKILL" : "SIGTERM");
+    }
+  } catch {
+    // Already gone between listing and killing — nothing to do.
+  }
+}
+
 // Find the root Chrome process(es) launched against this exact profile dir — i.e. the
 // window `gflow auth login` opened. We match on the full --user-data-dir value (so the
 // user's normal Chrome, which uses a different dir, is never touched) and skip helper
 // processes (--type=...), which die with their parent.
-export async function findChromeProcessesForProfile(profileDir: string): Promise<number[]> {
-  if (process.platform === "win32") return [];
+//
+// Windows has no `ps`, so there we rely on the PID recorded when gflow launched Chrome.
+export async function findChromeProcessesForProfile(profileDir: string, platform: NodeJS.Platform = process.platform): Promise<number[]> {
+  if (platform === "win32") {
+    const pid = await readRecordedChromePid(profileDir);
+    return pid !== undefined && isProcessAlive(pid) ? [pid] : [];
+  }
   let stdout: string;
   try {
     ({ stdout } = await execFileAsync("ps", ["-Ao", "pid=,command="], { maxBuffer: 16 * 1024 * 1024 }));
@@ -110,25 +146,13 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
 }
 
 // Gracefully quit any Chrome holding this profile so Playwright can take it over.
-// SIGTERM first so Chrome flushes session cookies to disk (important right after login);
-// SIGKILL only as a last resort. Returns how many root processes were signalled.
+// A graceful quit first so Chrome flushes session cookies to disk (important right after
+// login); a forced kill only as a last resort. Returns how many root processes were signalled.
 export async function closeChromeForProfile(profileDir: string): Promise<number> {
   const pids = await findChromeProcessesForProfile(profileDir);
+  for (const pid of pids) await terminateChrome(pid, false);
   for (const pid of pids) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      // Already gone between listing and killing — nothing to do.
-    }
-  }
-  for (const pid of pids) {
-    if (!(await waitForExit(pid, 8000))) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    }
+    if (!(await waitForExit(pid, 8000))) await terminateChrome(pid, true);
   }
   return pids.length;
 }
@@ -304,6 +328,7 @@ export async function launchDebuggableChrome(profile: string, headed: boolean): 
 
   const child = spawn(resolveChromeExecutable(), args, { detached: true, stdio: "ignore" });
   child.unref();
+  await recordChromePid(profileDir, child.pid);
 
   const port = await waitForDevToolsPort(profileDir, 30000);
   if (port === undefined) {
@@ -334,6 +359,7 @@ export async function launchLoginChrome(profile: string): Promise<string> {
   const args = [`--user-data-dir=${profileDir}`, "--no-first-run", "--no-default-browser-check", FLOW_URL];
   const child = spawn(resolveChromeExecutable(), args, { detached: true, stdio: "ignore" });
   child.unref();
+  await recordChromePid(profileDir, child.pid);
   return profileDir;
 }
 

@@ -193,6 +193,17 @@ describe("findLiveDevToolsPort", () => {
 });
 
 describe("findChromeProcessesForProfile", () => {
+  it("on Windows uses the recorded PID, but only while that process is alive", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gflow-pid-"));
+    expect(await findChromeProcessesForProfile(dir, "win32")).toEqual([]);
+
+    await writeFile(join(dir, "gflow-chrome.pid"), String(process.pid));
+    expect(await findChromeProcessesForProfile(dir, "win32")).toEqual([process.pid]);
+
+    await writeFile(join(dir, "gflow-chrome.pid"), "2147483646");
+    expect(await findChromeProcessesForProfile(dir, "win32")).toEqual([]);
+  });
+
   it("returns no processes for a profile dir nothing is using", async () => {
     const dir = await mkdtemp(join(tmpdir(), "gflow-noproc-"));
     expect(await findChromeProcessesForProfile(dir)).toEqual([]);
