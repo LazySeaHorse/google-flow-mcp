@@ -2,11 +2,11 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
-import { downloadResult } from "./download.js";
+import { downloadResult, mediaIdFromSrc } from "./download.js";
 import { flowLocators } from "./locators.js";
 import type {
   AgentAutomation, AgentInstructionInput, AgentInstructionSummary,
-  AgentSettingsInput, FlowJobResult, RunAgentInput
+  AgentSettingsInput, FlowArtifact, FlowJobResult, RunAgentInput
 } from "./types.js";
 import { addFromProject, navigateToProject, pickOption, pickOptionInSection, projectSubUrl, selectModelOption } from "./ui.js";
 
@@ -117,7 +117,7 @@ export class AgentPage implements AgentAutomation {
     if (newSrcs.length === 0) throw new GenerationFailedError("Agent produced no downloadable results in time.");
 
     const context = this.page.context();
-    const artifacts: { path: string; metadataPath: string }[] = [];
+    const artifacts: FlowArtifact[] = [];
     for (let index = 0; index < newSrcs.length; index += 1) {
       const basename = artifactBasename(input.id, index + 1);
       const type: "image" | "video" = /\.mp4|video/i.test(newSrcs[index]) ? "video" : "image";
@@ -127,7 +127,7 @@ export class AgentPage implements AgentAutomation {
         jobId: input.id, type, prompt: input.prompt, requestedOutputs: newSrcs.length, quality: "original",
         downloadedAt: new Date().toISOString(), source: "google-flow-browser", flowUrl: this.page.url(), status: "downloaded"
       });
-      artifacts.push({ path: assetPath, metadataPath });
+      artifacts.push({ path: assetPath, metadataPath, mediaId: mediaIdFromSrc(newSrcs[index]), type });
     }
     return { jobId: input.id, artifacts, flowUrl: this.page.url() };
   }

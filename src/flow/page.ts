@@ -9,7 +9,7 @@ import {
   RateLimitedError
 } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
-import { downloadResult, type DownloadQuality } from "./download.js";
+import { downloadResult, mediaIdFromSrc, type DownloadQuality } from "./download.js";
 import type { GFlowJob } from "../jobs/schema.js";
 import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult } from "./types.js";
 import { flowLocators } from "./locators.js";
@@ -121,7 +121,7 @@ export class FlowPage implements FlowAutomation {
         flowUrl: this.page.url(),
         status: "downloaded"
       });
-      artifacts.push({ path: assetPath, metadataPath });
+      artifacts.push({ path: assetPath, metadataPath, mediaId: mediaIdFromSrc(newSrcs[index]), type: input.job.type });
     }
 
     if (artifacts.length === 0) {

@@ -3,6 +3,9 @@ import type { GFlowJob } from "../jobs/schema.js";
 export interface FlowArtifact {
   path: string;
   metadataPath: string;
+  /** Flow's media id (UUID) for this result, when known. Lets callers alias/track it without re-scanning. */
+  mediaId?: string;
+  type?: "image" | "video";
 }
 
 export interface FlowJobResult {
@@ -62,7 +65,7 @@ export interface EditMediaInput {
 
 export interface EditMediaResult {
   mediaId: string;
-  artifacts: { path: string; metadataPath: string }[];
+  artifacts: FlowArtifact[];
   flowUrl: string;
 }
 
@@ -95,7 +98,7 @@ export interface ExtendSceneInput {
 export interface ExtendSceneResult {
   sceneId?: string;
   totalDuration: string;
-  artifacts: { path: string; metadataPath: string }[];
+  artifacts: FlowArtifact[];
   flowUrl: string;
 }
 

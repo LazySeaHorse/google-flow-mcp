@@ -2,10 +2,45 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
-import { downloadResult } from "./download.js";
+import { downloadResult, mediaIdFromSrc } from "./download.js";
 import { flowLocators } from "./locators.js";
-import type { EditAutomation, EditMediaInput, EditMediaResult, ProjectMedia } from "./types.js";
+import type { EditAutomation, EditMediaInput, EditMediaResult, FlowArtifact, ProjectMedia } from "./types.js";
 import { addFromProject, projectSubUrl, resolveExistingProject, uploadMedia } from "./ui.js";
+
+// Reads every Flow-hosted image/video currently rendered on the page (ids come from the media URL).
+// Exported so callers that control scrolling themselves (e.g. the MCP server) can reuse the exact scrape.
+export async function scrapeProjectMedia(page: Page): Promise<ProjectMedia[]> {
+  return page.evaluate(() => {
+    const results: Array<{ id: string; type: "image" | "video"; src: string; name?: string }> = [];
+    const seen = new Set<string>();
+
+    for (const img of [...document.querySelectorAll("img")] as HTMLImageElement[]) {
+      const src = img.currentSrc || img.src;
+      if (!/media\.getMediaUrlRedirect/.test(src) || /mediaUrlType=/.test(src)) continue;
+      const match = src.match(/[?&]name=([0-9a-f-]+)/i);
+      if (!match) continue;
+      const id = match[1];
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const alt = img.alt?.trim();
+      const name = alt && !/generated image|user profile/i.test(alt) ? alt : undefined;
+      results.push({ id, type: "image", src, name });
+    }
+
+    for (const vid of [...document.querySelectorAll("video")] as HTMLVideoElement[]) {
+      const src = vid.currentSrc || vid.src;
+      if (!/media\.getMediaUrlRedirect/.test(src)) continue;
+      const match = src.match(/[?&]name=([0-9a-f-]+)/i);
+      if (!match) continue;
+      const id = match[1];
+      if (seen.has(id)) continue;
+      seen.add(id);
+      results.push({ id, type: "video", src });
+    }
+
+    return results;
+  });
+}
 
 export class EditPage implements EditAutomation {
   constructor(private readonly page: Page) {}
@@ -15,36 +50,7 @@ export class EditPage implements EditAutomation {
     await this.page.goto(projectSubUrl(projectId, ""), { waitUntil: "domcontentloaded" });
     await this.page.waitForTimeout(1000);
 
-    return this.page.evaluate(() => {
-      const results: Array<{ id: string; type: "image" | "video"; src: string; name?: string }> = [];
-      const seen = new Set<string>();
-
-      for (const img of [...document.querySelectorAll("img")] as HTMLImageElement[]) {
-        const src = img.currentSrc || img.src;
-        if (!/media\.getMediaUrlRedirect/.test(src) || /mediaUrlType=/.test(src)) continue;
-        const match = src.match(/[?&]name=([0-9a-f-]+)/i);
-        if (!match) continue;
-        const id = match[1];
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const alt = img.alt?.trim();
-        const name = alt && !/generated image|user profile/i.test(alt) ? alt : undefined;
-        results.push({ id, type: "image", src, name });
-      }
-
-      for (const vid of [...document.querySelectorAll("video")] as HTMLVideoElement[]) {
-        const src = vid.currentSrc || vid.src;
-        if (!/media\.getMediaUrlRedirect/.test(src)) continue;
-        const match = src.match(/[?&]name=([0-9a-f-]+)/i);
-        if (!match) continue;
-        const id = match[1];
-        if (seen.has(id)) continue;
-        seen.add(id);
-        results.push({ id, type: "video", src });
-      }
-
-      return results;
-    });
+    return scrapeProjectMedia(this.page);
   }
 
   async editMedia(input: EditMediaInput): Promise<EditMediaResult> {
@@ -77,7 +83,7 @@ export class EditPage implements EditAutomation {
     const newSrcs = await this.waitForResults(before, (input.timeout ?? 900) * 1000, locators);
 
     const context = this.page.context();
-    const artifacts: { path: string; metadataPath: string }[] = [];
+    const artifacts: FlowArtifact[] = [];
     for (let index = 0; index < newSrcs.length; index += 1) {
       const basename = artifactBasename(`edit-${input.mediaId.slice(0, 8)}`, index + 1);
       const type: "image" | "video" = /\.mp4|video/i.test(newSrcs[index]) ? "video" : "image";
@@ -91,7 +97,7 @@ export class EditPage implements EditAutomation {
         downloadedAt: new Date().toISOString(), source: "google-flow-browser",
         flowUrl: this.page.url(), status: "downloaded"
       });
-      artifacts.push({ path: assetPath, metadataPath });
+      artifacts.push({ path: assetPath, metadataPath, mediaId: mediaIdFromSrc(newSrcs[index]), type });
     }
 
     if (artifacts.length === 0) {
