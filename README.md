@@ -379,6 +379,48 @@ gflow scene list
 gflow scene list --project "Jun 05, 02:36 AM"
 ```
 
+## MCP server (use Flow from Claude Code)
+
+`gflow mcp` runs a stdio [MCP](https://modelcontextprotocol.io) server on top of the same logged-in
+Chrome session, so an MCP client such as Claude Code can write prompts, queue generations and inspect
+results while **you watch the real Flow tab**.
+
+```
+gflow auth login                  # once; then `gflow doctor`
+claude mcp add gflow -e GFLOW_HOME="$HOME/.gflow-home" -- gflow mcp
+```
+
+> The browser profile lives under `$GFLOW_HOME/.gflow/` (default: the current directory). Use the same
+> `GFLOW_HOME` for `gflow auth login` as for the MCP server, or Claude Code (which launches the server
+> from your project folder) will not find your signed-in profile.
+
+### Designed to be cheap on context
+
+- **Short media aliases, not UUIDs.** Every result gets a bland one-word alias (`ledger`, `tenor`…) that is
+  unique within its Flow project. Pass aliases in `media`/`start_frame`/… parameters only. A prompt guard
+  rejects prompts that contain a live alias (Flow would try to draw the word); pass `force: true` to override.
+- **Text and file paths by default.** Generation and listing tools never return pixels. Only `view_media`
+  (downsized JPEG, contact sheets, video frames via `ffmpeg`) and `screenshot` do, and their descriptions tell
+  the model to call them only when you ask. Disable them entirely with `--no-visual` or `GFLOW_VISUAL_TOOLS=0`.
+- **Background jobs.** `generate_*`, `edit_media`, `extend_scene`, `create_character` return a job id at once;
+  poll `get_job` (optionally `wait` up to 55 s). Jobs run strictly one at a time. After a login wall, rate
+  limit, credit exhaustion or UI change the queue halts instead of hammering Flow; fix it, then `resume_queue`.
+
+| Tool | Purpose |
+| --- | --- |
+| `generate_image`, `generate_video` | Queue a generation (model, ratio, duration, outputs, characters, frames, upscale) |
+| `edit_media`, `extend_scene`, `create_character` | Edit by alias, build long scenes, make reusable characters |
+| `get_job`, `resume_queue` | Poll jobs; resume a halted queue |
+| `list` | `media` (cached; `refresh` rescans), `scenes`, `characters`; paginated |
+| `project` | Show or switch the active project (pinned by id, never created implicitly) |
+| `view_media`, `screenshot` | Opt-in image tools |
+
+Outputs are saved as `./gflow-output/<project>/<alias>.<ext>` (`GFLOW_OUT_DIR` to change). Aliases and
+what was generated are remembered in `$GFLOW_HOME/.gflow/mcp/` (`GFLOW_MCP_STATE` to change).
+
+The alias word list is generated deterministically by `scripts/build_wordlist.py` (frequency → concreteness
+→ WordNet sense/ancestor filters → sentiment filter → curated blacklist) and committed in `src/mcp/wordlist.ts`.
+
 ## Output
 
 Files are written directly into `--out` (the job id keeps them unique):
