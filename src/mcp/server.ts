@@ -1,0 +1,699 @@
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rename } from "node:fs/promises";
+import { extname, join, relative, resolve } from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import {
+  CreditLimitError,
+  GFlowError,
+  LoginRequiredError,
+  ManualActionRequiredError,
+  RateLimitedError,
+  UiContractError
+} from "../errors.js";
+import type { FlowArtifact } from "../flow/types.js";
+import { parseImageJob, parseVideoJob } from "../jobs/schema.js";
+import type { FlowBackend } from "./backend.js";
+import type { MediaCatalog } from "./catalog.js";
+import { assertPromptClean } from "./guard.js";
+import { SerialQueue, type JobRecord } from "./queue.js";
+import type { AliasRegistry } from "./registry.js";
+import { contactSheet, extractFrames, MAX_FRAMES, toSmallJpeg } from "./visual.js";
+
+// --------------------------------------------------------------------------- public surface
+
+export interface ServerDeps {
+  backend: FlowBackend;
+  registry: AliasRegistry;
+  catalog: MediaCatalog;
+  /** Absolute directory under which per-project output folders are created. */
+  outRoot: string;
+  /** Register the opt-in tools that return pixels (view_media, screenshot). */
+  visualTools: boolean;
+  version?: string;
+  queue?: SerialQueue;
+}
+
+export interface GflowMcp {
+  server: McpServer;
+  queue: SerialQueue;
+}
+
+/**
+ * Errors after which retrying immediately is pointless or harmful (login wall, rate limit, no credits,
+ * UI changed). Note GenerationBlockedError is deliberately NOT here: a blocked prompt is a per-prompt
+ * failure, and the next, different prompt may well succeed.
+ */
+export function isQueueHardStop(error: unknown): boolean {
+  return (
+    error instanceof LoginRequiredError ||
+    error instanceof ManualActionRequiredError ||
+    error instanceof UiContractError ||
+    error instanceof RateLimitedError ||
+    error instanceof CreditLimitError
+  );
+}
+
+const INSTRUCTIONS =
+  "Controls Google Flow in the user's own browser window, which they are already watching. " +
+  "Media are named by short alias words (e.g. 'ledger'); pass them only in media/ref parameters, never inside prompt text. " +
+  "Generation runs as background jobs: submit, then poll get_job. " +
+  "Tools return text and file paths only; images come back solely from view_media/screenshot, so call those only when the user asks or visual verification is truly needed.";
+
+// --------------------------------------------------------------------------- small helpers
+
+const text = (value: string): CallToolResult => ({ content: [{ type: "text", text: value }] });
+
+function failure(error: unknown): CallToolResult {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = error instanceof GFlowError ? error.code : undefined;
+  // Alias errors and guard errors already read well; other coded errors get their code as a prefix.
+  const prefixed = code && !message.startsWith(code) && !/^"?[\w-]+"? (is not|no longer)/.test(message) ? `${code}: ${message}` : message;
+  return { isError: true, content: [{ type: "text", text: prefixed }] };
+}
+
+async function guarded(fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
+  try {
+    return await fn();
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+const truncate = (value: string, max: number): string => (value.length <= max ? value : `${value.slice(0, max - 1)}…`);
+const oneLine = (value: string): string => value.replace(/\s+/g, " ").trim();
+
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m > 0 ? `${m}m${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+
+const shortId = (projectId: string): string => projectId.slice(0, 8);
+
+// --------------------------------------------------------------------------- job output model
+
+interface JobItem {
+  alias?: string;
+  type: "image" | "video" | "scene";
+  path: string;
+}
+
+interface JobOutput {
+  items: JobItem[];
+  /** Extra one-line facts (e.g. scene length). */
+  note?: string;
+}
+
+// --------------------------------------------------------------------------- server
+
+export function createGflowMcp(deps: ServerDeps): GflowMcp {
+  const { backend, registry, catalog } = deps;
+  const queue = deps.queue ?? new SerialQueue({ isHardStop: isQueueHardStop });
+  const server = new McpServer(
+    { name: "gflow", version: deps.version ?? "0.0.0" },
+    { instructions: INSTRUCTIONS }
+  );
+
+  let tmpCounter = 0;
+  const tmpJobId = (): string => `mcp-${Date.now().toString(36)}-${++tmpCounter}`;
+  const rel = (absolute: string): string => relative(process.cwd(), absolute) || absolute;
+  const outDirFor = (projectId: string): string => join(deps.outRoot, shortId(projectId));
+
+  async function requireProject(): Promise<string> {
+    const id = await backend.activeProjectId();
+    if (!id) {
+      throw new GFlowError(
+        "PROJECT_REQUIRED",
+        "No Flow project is selected. Open a project in the browser window, or call project(set=<name or id>)."
+      );
+    }
+    return id;
+  }
+
+  /** Alias for a media id, allocating one if needed. */
+  const aliasOf = (projectId: string, mediaId: string): string => registry.aliasFor(projectId, mediaId);
+
+  /** A local file for an alias (previously downloaded by us) or an existing path. */
+  function resolveFile(projectId: string, ref: string): string {
+    if (existsSync(ref)) return resolve(ref);
+    const uuid = registry.resolve(projectId, ref);
+    const info = catalog.get(projectId, uuid);
+    if (info?.path && existsSync(info.path)) return info.path;
+    throw new GFlowError(
+      "NO_LOCAL_FILE",
+      `"${ref}" has no local file (it was not generated through this server). Pass a file path instead.`
+    );
+  }
+
+  /**
+   * Give freshly generated artifacts their aliases, rename their files to `<alias>.<ext>`,
+   * and record what we know about them.
+   */
+  async function finalize(
+    projectId: string,
+    artifacts: FlowArtifact[],
+    meta: { prompt?: string; model?: string; ratio?: string; duration?: number; type?: "image" | "video" }
+  ): Promise<JobOutput> {
+    const items: JobItem[] = [];
+    for (const artifact of artifacts) {
+      const type = artifact.type ?? meta.type ?? "image";
+      if (!artifact.mediaId) {
+        items.push({ type, path: rel(artifact.path) });
+        continue;
+      }
+      const alias = aliasOf(projectId, artifact.mediaId);
+      const dir = outDirFor(projectId);
+      await mkdir(dir, { recursive: true });
+      const target = join(dir, `${alias}${extname(artifact.path)}`);
+      const metaTarget = join(dir, `${alias}.json`);
+      await rename(artifact.path, target).catch(() => undefined);
+      await rename(artifact.metadataPath, metaTarget).catch(() => undefined);
+      const finalPath = existsSync(target) ? target : artifact.path;
+      catalog.set(projectId, artifact.mediaId, {
+        type,
+        path: finalPath,
+        prompt: meta.prompt,
+        model: meta.model,
+        ratio: meta.ratio,
+        duration: meta.duration
+      });
+      items.push({ alias, type, path: rel(finalPath) });
+    }
+    return { items };
+  }
+
+  function queuedMessage(record: JobRecord): string {
+    const ahead = queue.pending - 1;
+    let message = `${record.id} queued (${record.kind})${ahead > 0 ? `, ${ahead} ahead` : ""}`;
+    if (queue.haltReason) message += `\nqueue halted (${queue.haltReason}): fix the cause, then call resume_queue and resubmit.`;
+    return message;
+  }
+
+  function formatJob(record: JobRecord): string {
+    const now = Date.now();
+    switch (record.state) {
+      case "queued":
+        return `${record.id} queued (${record.kind})`;
+      case "running":
+        return `${record.id} running ${formatDuration(now - (record.startedAt ?? record.createdAt))}`;
+      case "failed":
+        return `${record.id} failed ${record.error?.code ?? "ERROR"}: ${record.error?.message ?? "unknown error"}`;
+      case "done": {
+        const output = record.result as JobOutput | undefined;
+        const header = `${record.id} done ${formatDuration((record.finishedAt ?? now) - (record.startedAt ?? record.createdAt))}${
+          output?.note ? ` · ${output.note}` : ""
+        }`;
+        const lines = (output?.items ?? []).map((item) => `${item.alias ?? "?"}  ${item.type}  ${item.path}`);
+        return [header, ...lines].join("\n");
+      }
+    }
+  }
+
+  const haltedSuffix = (): string =>
+    queue.haltReason ? `\nqueue halted (${queue.haltReason}): fix the cause, then call resume_queue.` : "";
+
+  // ======================================================================= generation tools
+
+  const ratio = z.enum(["16:9", "4:3", "1:1", "3:4", "9:16"]);
+  const force = z.boolean().optional().describe("Skip the check that blocks alias words inside prompts");
+
+  server.registerTool(
+    "generate_image",
+    {
+      title: "Generate image",
+      description:
+        "Queue an image generation in Flow. Returns a job id immediately; poll get_job. Never put media aliases in the prompt.",
+      inputSchema: {
+        prompt: z.string().min(1),
+        model: z.string().optional().describe("e.g. Nano Banana 2, Nano Banana Pro, Imagen 4 (loose match)"),
+        ratio: ratio.optional(),
+        outputs: z.number().int().min(1).max(4).optional(),
+        characters: z.array(z.string()).optional().describe("Saved character names to reference"),
+        upscale: z.enum(["2k", "4k"]).optional(),
+        force
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
+    },
+    (args) =>
+      guarded(async () => {
+        const projectId = await requireProject();
+        assertPromptClean(args.prompt, registry.liveAliases(projectId), args.force);
+        const job = parseImageJob({
+          type: "image",
+          id: tmpJobId(),
+          prompt: args.prompt,
+          model: args.model,
+          ratio: args.ratio,
+          outputs: args.outputs ?? 1,
+          character: args.characters ?? [],
+          upscale: args.upscale
+        });
+        const record = queue.submit("image", truncate(oneLine(args.prompt), 40), async () => {
+          const pid = await backend.ensureProject({ root: true });
+          const { flow } = await backend.automations();
+          const result = await flow.runJob({ job, outDir: outDirFor(pid) });
+          return finalize(pid, result.artifacts, { prompt: args.prompt, model: args.model, ratio: args.ratio, type: "image" });
+        });
+        return text(queuedMessage(record));
+      })
+  );
+
+  server.registerTool(
+    "generate_video",
+    {
+      title: "Generate video",
+      description:
+        "Queue a video generation in Flow. Returns a job id immediately; poll get_job (videos can take many minutes). start_frame/end_frame accept a media alias or a file path.",
+      inputSchema: {
+        prompt: z.string().min(1),
+        model: z.string().optional().describe("e.g. Omni Flash, Veo 3.1 - Fast (loose match)"),
+        ratio: z.enum(["16:9", "9:16"]).optional(),
+        duration: z.number().int().min(1).max(30).optional().describe("Seconds (Flow offers 4, 6, 8, 10)"),
+        outputs: z.number().int().min(1).max(4).optional(),
+        start_frame: z.string().optional(),
+        end_frame: z.string().optional(),
+        characters: z.array(z.string()).optional().describe("Saved character names to reference"),
+        upscale: z.enum(["2k", "4k"]).optional(),
+        force
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
+    },
+    (args) =>
+      guarded(async () => {
+        const projectId = await requireProject();
+        assertPromptClean(args.prompt, registry.liveAliases(projectId), args.force);
+        const job = parseVideoJob({
+          type: "video",
+          id: tmpJobId(),
+          prompt: args.prompt,
+          model: args.model,
+          ratio: args.ratio,
+          duration: args.duration,
+          outputs: args.outputs ?? 1,
+          startFrame: args.start_frame ? resolveFile(projectId, args.start_frame) : undefined,
+          endFrame: args.end_frame ? resolveFile(projectId, args.end_frame) : undefined,
+          character: args.characters ?? [],
+          upscale: args.upscale
+        });
+        const record = queue.submit("video", truncate(oneLine(args.prompt), 40), async () => {
+          const pid = await backend.ensureProject({ root: true });
+          const { flow } = await backend.automations();
+          const result = await flow.runJob({ job, outDir: outDirFor(pid) });
+          return finalize(pid, result.artifacts, {
+            prompt: args.prompt,
+            model: args.model,
+            ratio: args.ratio,
+            duration: args.duration,
+            type: "video"
+          });
+        });
+        return text(queuedMessage(record));
+      })
+  );
+
+  server.registerTool(
+    "edit_media",
+    {
+      title: "Edit media",
+      description:
+        "Queue an edit of an existing image/video in the project (media = alias). Returns a job id; poll get_job. Produces new media.",
+      inputSchema: {
+        media: z.string().describe("Alias of the media to edit"),
+        prompt: z.string().min(1).describe("What to change"),
+        ref_files: z.array(z.string()).optional().describe("Local files to attach as references"),
+        force
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
+    },
+    (args) =>
+      guarded(async () => {
+        const projectId = await requireProject();
+        assertPromptClean(args.prompt, registry.liveAliases(projectId), args.force);
+        const mediaId = registry.resolve(projectId, args.media);
+        const record = queue.submit("edit", truncate(oneLine(args.prompt), 40), async () => {
+          const pid = await backend.ensureProject({ root: true });
+          const { edit } = await backend.automations();
+          const result = await edit.editMedia({
+            mediaId,
+            prompt: args.prompt,
+            referenceImages: args.ref_files ?? [],
+            fromProject: [],
+            outDir: outDirFor(pid)
+          });
+          return finalize(pid, result.artifacts, { prompt: args.prompt });
+        });
+        return text(queuedMessage(record));
+      })
+  );
+
+  server.registerTool(
+    "extend_scene",
+    {
+      title: "Extend scene",
+      description:
+        "Queue a scenebuilder job: each prompt adds ~7s to a video; add_clips appends existing project videos. Start a new scene from a video (media) or continue one (scene) — exactly one. Returns a job id; poll get_job.",
+      inputSchema: {
+        media: z.string().optional().describe("Alias of the video to start a NEW scene from"),
+        scene: z.string().optional().describe("Alias of an existing scene to continue"),
+        prompts: z.array(z.string().min(1)).optional().describe("What happens next, one entry per extend, in order"),
+        add_clips: z.array(z.string()).optional().describe("Aliases of project videos to append"),
+        download: z.boolean().optional().describe("Download the combined scene video (default true)"),
+        force
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
+    },
+    (args) =>
+      guarded(async () => {
+        if (Boolean(args.media) === Boolean(args.scene)) {
+          throw new GFlowError("BAD_ARGS", "Pass exactly one of media (start a new scene) or scene (continue one).");
+        }
+        const projectId = await requireProject();
+        const live = registry.liveAliases(projectId);
+        for (const prompt of args.prompts ?? []) assertPromptClean(prompt, live, args.force);
+
+        const mediaId = args.media ? registry.resolve(projectId, args.media) : undefined;
+        const sceneId = args.scene ? registry.resolve(projectId, args.scene) : undefined;
+        // Clips may be aliases or visible names; anything that is not a known alias passes through untouched.
+        const addClips = (args.add_clips ?? []).map((ref) => {
+          try {
+            return registry.resolve(projectId, ref);
+          } catch {
+            return ref;
+          }
+        });
+        const label = truncate(oneLine((args.prompts ?? [])[0] ?? "scene export"), 40);
+
+        const record = queue.submit("scene", label, async () => {
+          const pid = await backend.ensureProject();
+          const { scenes } = await backend.automations();
+          const result = await scenes.extendScene({
+            id: tmpJobId(),
+            mediaId,
+            scene: sceneId,
+            prompts: args.prompts ?? [],
+            addClips,
+            outDir: outDirFor(pid),
+            download: args.download ?? true
+          });
+          const sceneAlias = result.sceneId ? aliasOf(pid, result.sceneId) : undefined;
+          const items: JobItem[] = [];
+          for (const artifact of result.artifacts) {
+            let finalPath = artifact.path;
+            if (sceneAlias) {
+              const dir = outDirFor(pid);
+              await mkdir(dir, { recursive: true });
+              const target = join(dir, `${sceneAlias}${extname(artifact.path)}`);
+              await rename(artifact.path, target).catch(() => undefined);
+              await rename(artifact.metadataPath, join(dir, `${sceneAlias}.json`)).catch(() => undefined);
+              if (existsSync(target)) finalPath = target;
+            }
+            items.push({ alias: sceneAlias, type: "scene", path: rel(finalPath) });
+          }
+          if (items.length === 0 && sceneAlias) items.push({ alias: sceneAlias, type: "scene", path: "(not downloaded)" });
+          return { items, note: `scene ${sceneAlias ?? "?"} ${result.totalDuration}` } satisfies JobOutput;
+        });
+        return text(queuedMessage(record));
+      })
+  );
+
+  server.registerTool(
+    "create_character",
+    {
+      title: "Create character",
+      description:
+        "Queue creation of a reusable Flow character; reference it later by name in generate_* characters. Returns a job id.",
+      inputSchema: {
+        name: z.string().min(1),
+        prompt: z.string().min(1).describe("Character description"),
+        preset: z.enum(["familiar", "eccentric", "wicked", "fantastical"]).optional(),
+        model: z.enum(["nano-banana-2", "nano-banana-pro"]).optional(),
+        image_files: z.array(z.string()).optional().describe("Local reference image paths"),
+        force
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
+    },
+    (args) =>
+      guarded(async () => {
+        const projectId = await requireProject();
+        assertPromptClean(args.prompt, registry.liveAliases(projectId), args.force);
+        const record = queue.submit("character", truncate(args.name, 40), async () => {
+          const pid = await backend.ensureProject();
+          const { characters } = await backend.automations();
+          const result = await characters.createCharacter({
+            prompt: args.prompt,
+            name: args.name,
+            preset: args.preset,
+            model: args.model,
+            images: args.image_files ?? [],
+            fromProject: [],
+            outDir: outDirFor(pid)
+          });
+          return { items: [], note: `character "${result.name}" created` } satisfies JobOutput;
+        });
+        return text(queuedMessage(record));
+      })
+  );
+
+  // ======================================================================= status & inspection
+
+  server.registerTool(
+    "get_job",
+    {
+      title: "Job status",
+      description:
+        "Status of a background job. On completion returns one line per result: alias, type, file path. Set wait (seconds, max 55) to block until it finishes.",
+      inputSchema: {
+        job: z.string().describe("Job id, e.g. j3"),
+        wait: z.number().int().min(0).max(55).optional()
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false }
+    },
+    (args) =>
+      guarded(async () => {
+        const record = await queue.wait(args.job, (args.wait ?? 0) * 1000);
+        if (!record) return failure(new GFlowError("JOB_UNKNOWN", `No job "${args.job}". Jobs reset when the server restarts.`));
+        return text(formatJob(record) + (record.state === "queued" || record.state === "running" ? haltedSuffix() : ""));
+      })
+  );
+
+  server.registerTool(
+    "resume_queue",
+    {
+      title: "Resume queue",
+      description: "Resume the job queue after it halted (login wall, rate limit, no credits). Resubmit skipped jobs afterwards.",
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    },
+    () =>
+      guarded(async () => {
+        const reason = queue.haltReason;
+        queue.resume();
+        return text(reason ? `queue resumed (was halted: ${reason})` : "queue was not halted");
+      })
+  );
+
+  server.registerTool(
+    "project",
+    {
+      title: "Active project",
+      description:
+        "Show the active Flow project, or switch with set (a project id or part of its name). Media aliases are per project.",
+      inputSchema: { set: z.string().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    },
+    (args) =>
+      guarded(async () => {
+        if (args.set) {
+          if (queue.busy) {
+            return failure(new GFlowError("QUEUE_BUSY", "Jobs are running or queued; switching projects now would disrupt them."));
+          }
+          const id = await queue.exclusive(() => backend.setProject(args.set as string));
+          return text(`project ${shortId(id)} (${id})`);
+        }
+        const id = await backend.activeProjectId();
+        const queueState = queue.haltReason
+          ? `halted (${queue.haltReason})`
+          : queue.busy
+            ? `${queue.pending} pending`
+            : "idle";
+        if (!id) return text(`no project selected · queue ${queueState}\nOpen one in the browser, or pass set.`);
+        return text(`project ${shortId(id)} (${id}) · ${registry.liveEntries(id).length} media tracked · queue ${queueState}`);
+      })
+  );
+
+  server.registerTool(
+    "list",
+    {
+      title: "List project assets",
+      description:
+        "List media, scenes or characters in the active project as compact text lines (alias, type, prompt). Media comes from the local cache unless refresh=true, which re-scans Flow (navigates the browser, so it waits for running jobs).",
+      inputSchema: {
+        kind: z.enum(["media", "scenes", "characters"]).optional(),
+        type: z.enum(["image", "video"]).optional().describe("Filter media by type"),
+        limit: z.number().int().min(1).max(100).optional().describe("Default 20"),
+        offset: z.number().int().min(0).optional(),
+        refresh: z.boolean().optional()
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false }
+    },
+    (args) =>
+      guarded(async () => {
+        const kind = args.kind ?? "media";
+        const limit = args.limit ?? 20;
+        const offset = args.offset ?? 0;
+        const projectId = await requireProject();
+
+        if (kind === "characters") {
+          if (queue.busy) return failure(new GFlowError("QUEUE_BUSY", "A job is running; try again when it finishes."));
+          const names = await queue.exclusive(async () => {
+            await backend.ensureProject();
+            return (await backend.automations()).characters.listCharacters();
+          });
+          return text(names.length ? names.map((c) => c.name).join("\n") : "no characters");
+        }
+
+        if (kind === "scenes") {
+          if (queue.busy) return failure(new GFlowError("QUEUE_BUSY", "A job is running; try again when it finishes."));
+          const scenes = await queue.exclusive(async () => {
+            const pid = await backend.ensureProject();
+            const list = await (await backend.automations()).scenes.listScenes();
+            registry.reconcile(pid, list.map((s) => s.id), { complete: false });
+            return list;
+          });
+          const lines = scenes.map((s) => `${registry.peekAlias(projectId, s.id) ?? "?"}${s.name ? `  ${truncate(oneLine(s.name), 40)}` : ""}`);
+          return text(lines.length ? lines.join("\n") : "no scenes");
+        }
+
+        // ---- media
+        const notes: string[] = [];
+        let rows: Array<{ uuid: string; alias: string }>;
+        const mustScan = args.refresh === true || registry.liveEntries(projectId).length === 0;
+
+        if (mustScan && queue.busy) {
+          notes.push(`cached view (${queue.pending} job${queue.pending === 1 ? "" : "s"} running; rescan after they finish)`);
+          rows = cachedRows(projectId);
+        } else if (mustScan) {
+          const scan = await queue.exclusive(async () => {
+            await backend.ensureProject();
+            return backend.scanMedia();
+          });
+          const result = registry.reconcile(projectId, scan.media.map((m) => m.id), { complete: scan.complete });
+          catalog.remove(projectId, result.diedIds);
+          for (const m of scan.media) catalog.set(projectId, m.id, { type: m.type, name: m.name });
+          if (!scan.complete) notes.push("scan may be incomplete (could not confirm the end of the list)");
+          if (result.died.length > 0) notes.push(`${result.died.length} no longer in Flow`);
+          rows = scan.media.map((m) => ({ uuid: m.id, alias: registry.peekAlias(projectId, m.id) ?? "?" }));
+        } else {
+          rows = cachedRows(projectId);
+        }
+
+        const filtered = args.type ? rows.filter((r) => catalog.get(projectId, r.uuid)?.type === args.type) : rows;
+        const page = filtered.slice(offset, offset + limit);
+        const lines = page.map((row) => {
+          const info = catalog.get(projectId, row.uuid);
+          const parts = [row.alias, info?.type ?? "?"];
+          if (info?.duration) parts.push(`${info.duration}s`);
+          const label = info?.prompt ?? info?.name;
+          return `${parts.join("  ")}${label ? `  "${truncate(oneLine(label), 50)}"` : ""}`;
+        });
+        const header = filtered.length === 0
+          ? `no media · project ${shortId(projectId)}`
+          : `${offset + 1}-${offset + page.length} of ${filtered.length} · project ${shortId(projectId)}`;
+        return text([header, ...lines, ...notes.map((n) => `(${n})`)].join("\n"));
+      })
+  );
+
+  /** Cached media rows for a project, newest first. */
+  function cachedRows(projectId: string): Array<{ uuid: string; alias: string }> {
+    return registry
+      .liveEntries(projectId)
+      .sort((a, b) => (catalog.get(projectId, b.uuid)?.createdAt ?? b.seenAt) - (catalog.get(projectId, a.uuid)?.createdAt ?? a.seenAt))
+      .map((entry) => ({ uuid: entry.uuid, alias: entry.alias }));
+  }
+
+  // ======================================================================= opt-in visual tools
+
+  if (deps.visualTools) {
+    server.registerTool(
+      "view_media",
+      {
+        title: "View media",
+        description:
+          "Returns an image of one or more downloaded results. COSTS CONTEXT: call only when the user asks to see something or you must visually verify. The user can already see results in the browser. Several media become one contact-sheet image. For video, frames=N returns N evenly spaced frames (needs ffmpeg).",
+        inputSchema: {
+          media: z.union([z.string(), z.array(z.string()).min(1).max(12)]).describe("Alias, or list of aliases"),
+          max_dim: z.number().int().min(64).max(1568).optional().describe("Longest side in px, default 512"),
+          frames: z.number().int().min(1).max(MAX_FRAMES).optional().describe("Video only, single media")
+        },
+        annotations: { readOnlyHint: true, openWorldHint: false }
+      },
+      (args) =>
+        guarded(async () => {
+          const projectId = await requireProject();
+          const refs = Array.isArray(args.media) ? args.media : [args.media];
+
+          const resolved = refs.map((ref) => {
+            const uuid = registry.resolve(projectId, ref);
+            const info = catalog.get(projectId, uuid);
+            if (!info?.path || !existsSync(info.path)) {
+              throw new GFlowError("NO_LOCAL_FILE", `"${ref}" has no downloaded file to view (not generated through this server).`);
+            }
+            return { alias: registry.peekAlias(projectId, uuid) ?? ref, path: info.path, type: info.type };
+          });
+
+          let jpeg: Buffer;
+          let caption: string;
+          if (resolved.length === 1) {
+            const only = resolved[0];
+            if (only.type === "video") {
+              const frames = await extractFrames(only.path, args.frames ?? 1, args.max_dim);
+              jpeg = await contactSheet(frames, args.max_dim);
+              caption = frames.length > 1 ? `${only.alias}: ${frames.length} frames, in order` : only.alias;
+            } else {
+              jpeg = await toSmallJpeg(await readFile(only.path), args.max_dim);
+              caption = only.alias;
+            }
+          } else {
+            const tiles: Buffer[] = [];
+            for (const item of resolved) {
+              tiles.push(item.type === "video" ? (await extractFrames(item.path, 1, args.max_dim))[0] : await readFile(item.path));
+            }
+            jpeg = await contactSheet(tiles, args.max_dim);
+            caption = resolved.map((item, i) => `${i + 1}=${item.alias}`).join(" ");
+          }
+          return {
+            content: [
+              { type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" },
+              { type: "text", text: caption }
+            ]
+          };
+        })
+    );
+
+    server.registerTool(
+      "screenshot",
+      {
+        title: "Screenshot Flow",
+        description:
+          "Returns a screenshot of the Flow browser tab. COSTS CONTEXT: call only to debug something stuck or when the user asks what is on screen.",
+        inputSchema: { max_dim: z.number().int().min(64).max(1568).optional().describe("Longest side in px, default 800") },
+        annotations: { readOnlyHint: true, openWorldHint: false }
+      },
+      (args) =>
+        guarded(async () => {
+          const png = await backend.screenshot();
+          const jpeg = await toSmallJpeg(png, args.max_dim ?? 800);
+          return {
+            content: [
+              { type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" },
+              { type: "text", text: "flow tab" }
+            ]
+          };
+        })
+    );
+  }
+
+  return { server, queue };
+}
