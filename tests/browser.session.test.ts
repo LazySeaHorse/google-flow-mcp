@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdtemp, symlink, writeFile, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +9,7 @@ import {
   clearStaleSingletonLock,
   closeChromeForProfile,
   findChromeProcessesForProfile,
+  findLiveDevToolsPort,
   hiddenWindowArgs,
   isSingletonLockError,
   messageForBrowserLaunchError,
@@ -158,6 +161,34 @@ describe("resolveChromeExecutable", () => {
       if (previous === undefined) delete process.env.GFLOW_CHROME_PATH;
       else process.env.GFLOW_CHROME_PATH = previous;
     }
+  });
+});
+
+describe("findLiveDevToolsPort", () => {
+  it("returns the port only when something is serving DevTools there", async () => {
+    const server = createServer((req, res) => {
+      res.statusCode = req.url === "/json/version" ? 200 : 404;
+      res.end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const dir = await mkdtemp(join(tmpdir(), "gflow-port-"));
+      await writeFile(join(dir, "DevToolsActivePort"), `${port}\n/devtools/browser/x`);
+      expect(await findLiveDevToolsPort(dir)).toBe(port);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("ignores a stale DevToolsActivePort left by a crashed Chrome", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gflow-port-"));
+    await writeFile(join(dir, "DevToolsActivePort"), "1\n/devtools/browser/x");
+    expect(await findLiveDevToolsPort(dir)).toBeUndefined();
+  });
+
+  it("returns undefined with no DevToolsActivePort", async () => {
+    expect(await findLiveDevToolsPort(await mkdtemp(join(tmpdir(), "gflow-port-")))).toBeUndefined();
   });
 });
 

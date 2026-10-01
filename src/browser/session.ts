@@ -203,6 +203,23 @@ async function readDevToolsPort(profileDir: string): Promise<number | undefined>
   }
 }
 
+// A DevToolsActivePort file can outlive a crashed Chrome, so confirm the port is actually
+// serving the DevTools protocol. Platform-independent, unlike scanning the process list.
+export async function probeDevToolsPort(port: number, timeoutMs = 1500): Promise<boolean> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+// Port of a live, debuggable Chrome on this profile, if any.
+export async function findLiveDevToolsPort(profileDir: string): Promise<number | undefined> {
+  const port = await readDevToolsPort(profileDir);
+  return port !== undefined && (await probeDevToolsPort(port)) ? port : undefined;
+}
+
 async function waitForDevToolsPort(profileDir: string, timeoutMs: number): Promise<number | undefined> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -349,8 +366,7 @@ export async function openBrowserSession(options: BrowserSessionOptions): Promis
   }
 
   const connect = (port: number): Promise<Browser> => chromium.connectOverCDP(`http://127.0.0.1:${port}`);
-  const running = await findChromeProcessesForProfile(profileDir);
-  const existingPort = running.length > 0 ? await readDevToolsPort(profileDir) : undefined;
+  const existingPort = await findLiveDevToolsPort(profileDir);
 
   let browser: Browser | undefined;
 
@@ -363,6 +379,7 @@ export async function openBrowserSession(options: BrowserSessionOptions): Promis
   // holding the profile, close it first (its cookies are flushed on a graceful quit) so the
   // automation Chrome can open the same, now signed-in, profile.
   if (!browser) {
+    const running = await findChromeProcessesForProfile(profileDir);
     if (running.length > 0) {
       console.error("gflow: handing the sign-in window over to an automation session…");
       await closeChromeForProfile(profileDir);
