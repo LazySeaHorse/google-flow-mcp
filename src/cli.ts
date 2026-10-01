@@ -15,6 +15,7 @@ import { ToolPage } from "./flow/tools.js";
 import { parseAgentInstruction, parseAgentRun, parseAgentSettings, parseBatchYaml, parseCharacter, parseEditMedia, parseExtendScene, parseImageJob, parseTool, parseVideoJob } from "./jobs/schema.js";
 import { runJobs } from "./jobs/runner.js";
 import { resolveOutputDir } from "./config/paths.js";
+import { runMcpServer } from "./mcp/main.js";
 
 export interface CreateProgramOptions {
   automation?: FlowAutomation;
@@ -305,6 +306,24 @@ export function createProgram(options: CreateProgramOptions = {}): Command {
       } finally {
         await owned.close();
       }
+    });
+
+  program
+    .command("mcp")
+    .description("Run a stdio MCP server that lets an MCP client (e.g. Claude Code) drive Flow in your logged-in Chrome.")
+    .option("--profile <n>", "browser profile name", "default")
+    .option("--browser <n>", "browser channel for Flow automation: chrome or chromium", parseBrowserOption, DEFAULT_BROWSER_CHANNEL)
+    .option("--headed", "show the browser window", true)
+    .option("--no-headed", "hide the browser window")
+    .option("--no-visual", "do not expose the image-returning tools (view_media, screenshot)")
+    .action(async (options: { profile: string; browser: BrowserChannel; headed: boolean; visual: boolean }) => {
+      await runMcpServer({
+        profile: options.profile,
+        headed: options.headed,
+        browser: options.browser,
+        visual: options.visual,
+        version: resolveVersion()
+      });
     });
 
   const character = program.command("character").description("Create and manage Flow characters.");
