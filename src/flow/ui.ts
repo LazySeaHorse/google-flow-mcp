@@ -218,23 +218,43 @@ export async function describeSettings(page: Page, settingsButton: Locator, mode
   return { ...current, ...facts, models };
 }
 
-// Close every lingering Radix layer (settings popover, model dropdown, tooltips). Escape
-// dismisses one layer at a time, and a leftover layer swallows pointer events aimed at the
-// prompt box underneath — the cause of "gflow video sticks until I click the page myself".
-// Loop until no popper wrapper is visible (bounded, in case a layer ignores Escape).
-export async function dismissOpenLayers(page: Page): Promise<void> {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    // :visible matters: Radix leaves stale hidden wrappers in the DOM, and .first() locking
-    // onto one of those would report "nothing open" while a later visible layer still blocks.
-    const open = await page
-      .locator("[data-radix-popper-content-wrapper]:visible, [data-radix-menu-content][data-state=open]:visible")
-      .first()
-      .isVisible()
-      .catch(() => false);
-    if (!open) return;
+// Close every lingering popup layer (settings popover, model menu, asset picker, dialogs). A layer left open
+// swallows pointer events aimed at the page underneath, which breaks the NEXT command: a second upload cannot
+// open the picker, a click on the prompt box lands on a menu.
+//
+// Current Flow draws these as Angular CDK overlay panes (".cdk-overlay-container > .cdk-overlay-pane"); older
+// builds used Radix wrappers, so both are recognised. Escape closes one layer at a time (model menu first, then
+// the popover under it), so repeat until none is visible, and fall back to clicking a backdrop if Escape is
+// ignored. Tooltips are overlay panes too but disappear on their own, so they do not count.
+// Returns true when nothing is left open.
+export async function dismissOpenLayers(page: Page): Promise<boolean> {
+  const openLayers = (): Promise<number> =>
+    page.evaluate(() => {
+      const visible = (e: Element): boolean => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const panes = [...document.querySelectorAll(".cdk-overlay-container .cdk-overlay-pane")].filter(
+        (e) => visible(e) && !e.querySelector(".mdc-tooltip, mat-tooltip-component, .mat-mdc-tooltip-surface")
+      );
+      const radix = [...document.querySelectorAll("[data-radix-popper-content-wrapper], [data-radix-menu-content][data-state=open]")].filter(visible);
+      return panes.length + radix.length;
+    });
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    if ((await openLayers().catch(() => 0)) === 0) return true;
     await page.keyboard.press("Escape").catch(() => undefined);
     await page.waitForTimeout(250);
   }
+  if ((await openLayers().catch(() => 0)) === 0) return true;
+
+  // Escape did nothing (focus elsewhere?): click the backdrop, which dismisses a modal layer.
+  const backdrop = page.locator(".cdk-overlay-backdrop-showing, .cdk-overlay-backdrop").last();
+  if (await backdrop.isVisible().catch(() => false)) {
+    await backdrop.click({ force: true, timeout: 2000 }).catch(() => undefined);
+    await page.waitForTimeout(300);
+  }
+  return (await openLayers().catch(() => 0)) === 0;
 }
 
 export const FLOW_BASE = "https://flow.google.com";
