@@ -1,17 +1,19 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
-import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
+import { GenerationBlockedError, GenerationFailedError, UiContractError } from "../errors.js";
 import type { CharacterAutomation, CharacterResult, CharacterSummary, CreateCharacterInput } from "./types.js";
 import { addFromProject, navigateToProject, pickModel, projectSubUrl, uploadMedia } from "./ui.js";
 import { flowLocators } from "./locators.js";
-import { resultSrcs } from "./media.js";
+import { newResultSrcs, snapshotKeys } from "./media.js";
 
 const PRESET_LABEL: Record<NonNullable<CreateCharacterInput["preset"]>, RegExp> = {
   familiar: /The Familiar/i,
   eccentric: /The Eccentric/i,
   wicked: /The Wicked/i,
-  fantastical: /The Fantastical/i
+  fantastical: /The Fantastical/i,
+  professional: /The Professional/i,
+  wildcard: /The Wildcard/i
 };
 
 export class CharacterPage implements CharacterAutomation {
@@ -19,7 +21,7 @@ export class CharacterPage implements CharacterAutomation {
 
   async createCharacter(input: CreateCharacterInput): Promise<CharacterResult> {
     const projectId = await navigateToProject(this.page, input.project);
-    await this.page.goto(projectSubUrl(projectId, "characters"), { waitUntil: "domcontentloaded" });
+    await this.page.goto(projectSubUrl(projectId, "character"), { waitUntil: "domcontentloaded" });
     const locators = flowLocators(this.page);
     await locators.characterPrompt.first().waitFor({ state: "visible", timeout: 20000 });
 
@@ -39,8 +41,8 @@ export class CharacterPage implements CharacterAutomation {
     await box.pressSequentially(input.prompt, { delay: 8 });
 
     await this.assertNotBlocked();
-    const before = new Set(await this.characterThumbs());
-    await locators.characterCreateButton.first().click();
+    const before = await snapshotKeys(this.page);
+    await locators.submitButton.first().click();
 
     const added = await this.waitForNewCharacter(before, (input.timeout ?? 600) * 1000);
 
@@ -59,6 +61,18 @@ export class CharacterPage implements CharacterAutomation {
     await this.page.waitForTimeout(800);
     await this.page.locator("button").filter({ hasText: /Characters/i }).first().click().catch(() => undefined);
     await this.page.waitForTimeout(800);
+    // The grid fills in after the tab opens (and tile titles lag a moment behind a fresh rename): wait until the
+    // number of tiles/links stops changing for a couple of polls instead of scraping a half-loaded list.
+    const count = (): Promise<number> =>
+      this.page.evaluate(() => document.querySelectorAll('[role=group][aria-label], a[href*="/character/"]').length);
+    let last = -1;
+    let stable = 0;
+    for (let i = 0; i < 16 && stable < 3; i += 1) {
+      const now = await count();
+      stable = now === last && now > 0 ? stable + 1 : 0;
+      last = now;
+      await this.page.waitForTimeout(500);
+    }
     return this.page.evaluate(() => {
       const results: Array<{ name: string; thumbnailUrl?: string }> = [];
       const seen = new Set<string>();
@@ -81,6 +95,16 @@ export class CharacterPage implements CharacterAutomation {
         results.push(thumbnailUrl !== undefined && thumbnailUrl !== "" ? { name, thumbnailUrl } : { name });
       }
 
+      // Current Flow: the Characters tab is a grid of role=group tiles titled by aria-label.
+      for (const tile of [...document.querySelectorAll("[role=group][aria-label]")]) {
+        const name = tile.getAttribute("aria-label")?.trim();
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        const img = tile.querySelector("img") as HTMLImageElement | null;
+        const thumbnailUrl = img?.currentSrc || img?.src || undefined;
+        results.push(thumbnailUrl !== undefined && thumbnailUrl !== "" ? { name, thumbnailUrl } : { name });
+      }
+
       if (results.length > 0) return results;
 
       const tiles = [...document.querySelectorAll("[data-character-id],[role=listitem],figure")];
@@ -98,15 +122,19 @@ export class CharacterPage implements CharacterAutomation {
   private async configureCharacter(input: CreateCharacterInput): Promise<void> {
     // After generation, the character detail page shows: an <input placeholder="Character Name">,
     // "Select a voice" button, description <textarea>, and a "Done" button.
-    const nameInput = this.page.locator('input[placeholder="Character Name"]').first();
+    // Live-verified: the name field is input[aria-label="Character name"], the personality box is
+    // textarea[aria-label="Character personality"]. The character is referenced by this name later, so a
+    // rename that did not stick must fail the job instead of leaving an "Untitled character".
+    const nameInput = this.page.locator('input[aria-label="Character name"]').or(this.page.locator('input[placeholder="Character Name"]')).first();
     await nameInput.waitFor({ state: "visible", timeout: 30000 }).catch(() => undefined);
+    if ((await nameInput.count()) === 0) throw new UiContractError("Could not find the character name field after generation.");
     await this.page.waitForTimeout(500);
-
-    // Set the character name via the input field
-    if (await nameInput.count()) {
-      await nameInput.click();
-      await nameInput.fill(input.name);
-      await this.page.waitForTimeout(200);
+    await nameInput.click();
+    await nameInput.fill(input.name);
+    await nameInput.press("Enter").catch(() => undefined);
+    await this.page.waitForTimeout(400);
+    if ((await nameInput.inputValue().catch(() => input.name)) !== input.name) {
+      throw new UiContractError(`Could not set the character name to "${input.name}".`);
     }
 
     // Select a voice if specified. The voice picker shows [role=option] items
@@ -128,7 +156,7 @@ export class CharacterPage implements CharacterAutomation {
 
     // Fill in character description if provided
     if (input.description) {
-      const descField = this.page.locator('textarea[placeholder="Describe how your character acts..."]').first();
+      const descField = this.page.locator('textarea[aria-label="Character personality"]').or(this.page.locator('textarea[placeholder="Describe how your character acts..."]')).first();
       if (await descField.count()) {
         await descField.click();
         await descField.fill(input.description);
@@ -140,12 +168,8 @@ export class CharacterPage implements CharacterAutomation {
     const doneBtn = this.page.locator("button").filter({ hasText: /^Done$/i }).first();
     if (await doneBtn.count()) {
       await doneBtn.click();
-      await this.page.waitForTimeout(500);
+      await this.page.waitForTimeout(1500);
     }
-  }
-
-  private characterThumbs(): Promise<string[]> {
-    return resultSrcs(this.page);
   }
 
   private async waitForNewCharacter(before: Set<string>, timeoutMs: number): Promise<string | undefined> {
@@ -158,7 +182,7 @@ export class CharacterPage implements CharacterAutomation {
       if (await locators.failedMarker.first().isVisible().catch(() => false)) {
         throw new GenerationFailedError("Flow reported the character generation failed.");
       }
-      const added = (await this.characterThumbs()).filter((s) => !before.has(s));
+      const added = await newResultSrcs(this.page, before);
       if (added.length > 0) return added[0];
       await this.page.waitForTimeout(1500);
     }

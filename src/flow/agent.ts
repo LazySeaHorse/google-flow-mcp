@@ -3,7 +3,7 @@ import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError, UiContractError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { downloadResult } from "./download.js";
-import { lookupMedia, resultSrcs } from "./media.js";
+import { lookupMedia, newResultSrcs, snapshotKeys } from "./media.js";
 import { flowLocators } from "./locators.js";
 import type {
   AgentAutomation, AgentInstructionInput, AgentInstructionSummary,
@@ -104,7 +104,7 @@ export class AgentPage implements AgentAutomation {
     await box.press("Backspace").catch(() => undefined);
     await box.pressSequentially(input.prompt, { delay: 8 });
 
-    const before = new Set(await this.resultSrcs());
+    const before = await snapshotKeys(this.page, undefined, { allowData: true });
     await locators.submitButton.first().click();
 
     const deadline = Date.now() + (input.timeout ?? 1800) * 1000;
@@ -112,7 +112,7 @@ export class AgentPage implements AgentAutomation {
     while (Date.now() < deadline) {
       if (await locators.blockedMarker.first().isVisible().catch(() => false)) throw new GenerationBlockedError("Agent generation was blocked.");
       if (await locators.failedMarker.first().isVisible().catch(() => false)) throw new GenerationFailedError("Agent generation failed.");
-      newSrcs = (await this.resultSrcs()).filter((s) => !before.has(s));
+      newSrcs = await newResultSrcs(this.page, before, undefined, { allowData: true });
       if (newSrcs.length > 0) break;
       await this.page.waitForTimeout(2000);
     }
@@ -134,7 +134,4 @@ export class AgentPage implements AgentAutomation {
     return { jobId: input.id, artifacts, flowUrl: this.page.url() };
   }
 
-  private resultSrcs(): Promise<string[]> {
-    return resultSrcs(this.page, undefined, { allowData: true });
-  }
 }

@@ -110,15 +110,15 @@ export const parseAgentSettings = (v: unknown): AgentSettingsSpec => agentSettin
 export const parseAgentInstruction = (v: unknown): AgentInstructionSpec => agentInstructionSchema.parse(v);
 export const parseAgentRun = (v: unknown): AgentRunSpec => agentRunSchema.parse(v);
 
-export const CHARACTER_MODELS = ["nano-banana-2", "nano-banana-pro"] as const;
-export const CHARACTER_PRESETS = ["familiar", "eccentric", "wicked", "fantastical"] as const;
+export const CHARACTER_PRESETS = ["familiar", "eccentric", "wicked", "fantastical", "professional", "wildcard"] as const;
 
 export const characterSchema = z.object({
   name: z.string().min(1).regex(/^[a-zA-Z0-9._ -]+$/),
   prompt: z.string().min(1),
   description: z.string().min(1).optional(),
   voice: z.string().min(1).optional(),
-  model: z.enum(CHARACTER_MODELS).optional(),
+  // Loose model name, matched against the models Flow currently offers (e.g. "pro", "nano-banana-2.1").
+  model: z.string().min(1).optional(),
   preset: z.enum(CHARACTER_PRESETS).optional(),
   images: z.array(z.string().min(1)).default([]),
   fromProject: z.array(z.string().min(1)).default([]),

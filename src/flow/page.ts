@@ -10,12 +10,12 @@ import {
 } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { downloadResult, type DownloadQuality } from "./download.js";
-import { mediaIdForSrc, resultSrcs } from "./media.js";
+import { mediaIdForSrc, newResultSrcs, snapshotKeys } from "./media.js";
 import type { GFlowJob } from "../jobs/schema.js";
 import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult } from "./types.js";
 import { flowLocators } from "./locators.js";
 import { UiContractError } from "../errors.js";
-import { dismissOpenLayers, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
+import { dismissOpenLayers, pickAssetByName, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
 
 // Flow's canonical home. It used to live at labs.google/fx/tools/flow, which still redirects here.
 export const FLOW_URL = "https://flow.google.com";
@@ -100,7 +100,7 @@ export class FlowPage implements FlowAutomation {
       await this.referenceCharacter(name);
     }
 
-    const before = new Set(await this.resultSrcs(input.job.type));
+    const before = await snapshotKeys(this.page, input.job.type, { allowData: true });
     await this.fillPrompt(input.job.prompt);
     await this.submit();
 
@@ -156,10 +156,6 @@ export class FlowPage implements FlowAutomation {
   // Result media currently on the page (authenticated media URLs, or data: in fixtures).
   // Video results render as <video> elements; image results as full (non-thumbnail) <img>.
   // Video posters/thumbnails carry mediaUrlType=...THUMBNAIL and must be excluded.
-  private resultSrcs(type: "image" | "video"): Promise<string[]> {
-    return resultSrcs(this.page, type, { allowData: true });
-  }
-
   // Enter a project so the prompt box exists. If the editor is already showing (real Flow
   // project or the test fixture), do nothing; otherwise open a fresh project from the dashboard.
   private async ensureProject(): Promise<void> {
@@ -274,32 +270,17 @@ export class FlowPage implements FlowAutomation {
     await confirmPicker(this.page, dialog);
   }
 
-  // Reference a saved character in the current generation.
-  // Live-verified: the "add_2 Create" button opens a media-picker dialog with a
-  // "Characters" tab; we click the tab, pick the named tile, then confirm.
+  // Reference a saved character in the current generation: open the ingredient picker from the prompt bar,
+  // switch to its Characters tab, pick the character by name and confirm. Throws if it is not there.
   private async referenceCharacter(name: string): Promise<void> {
-    // Open the ingredient picker (aria-haspopup="dialog", text "add_2Create")
-    const addBtn = this.page.locator('button[aria-haspopup="dialog"]').filter({ hasText: /add_2/i }).first();
-    if ((await addBtn.count()) === 0) return;
-    await addBtn.click().catch(() => undefined);
-
-    const dialog = this.page.locator("[role=dialog],[aria-modal=true]").first();
-    await dialog.waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
-
-    // Switch to the Characters tab
-    const charsTab = dialog.locator("button,[role=tab]").filter({ hasText: /Characters/i }).first();
-    await charsTab.click().catch(() => undefined);
-    await this.page.waitForTimeout(400);
-
-    // Pick the tile by name
-    const tile = dialog.getByText(name, { exact: true }).first();
-    await tile.waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
-    await tile.click().catch(() => undefined);
-
-    // Confirm
-    const confirm = dialog.locator("button").filter({ hasText: /add to prompt/i }).first();
-    await confirm.click().catch(() => undefined);
-    await dialog.waitFor({ state: "hidden", timeout: 10000 }).catch(() => undefined);
+    const add = this.page
+      .locator('button[aria-label="Add ingredients to the prompt box"]')
+      .or(this.page.locator('button[aria-haspopup="dialog"]').filter({ hasText: /add_2/i }))
+      .first();
+    if ((await add.count()) === 0) throw new UiContractError("Could not find Flow's 'Add ingredients' button to attach a character.");
+    await dismissOpenLayers(this.page);
+    await add.click();
+    await pickAssetByName(this.page, name, /Characters/i);
   }
 
   private async fillPrompt(prompt: string): Promise<void> {
@@ -353,12 +334,12 @@ export class FlowPage implements FlowAutomation {
         throw new GenerationFailedError("Flow displayed a generation failed message.");
       }
 
-      const added = (await this.resultSrcs(type)).filter((src) => !before.has(src));
+      const added = await newResultSrcs(this.page, before, type, { allowData: true });
       if (added.length >= expected) return added.slice(0, expected);
       await this.page.waitForTimeout(1500);
     }
 
-    const added = (await this.resultSrcs(type)).filter((src) => !before.has(src));
+    const added = await newResultSrcs(this.page, before, type, { allowData: true });
     if (added.length > 0) return added;
     throw new GenerationFailedError(`Timed out waiting for ${expected} result(s).`);
   }

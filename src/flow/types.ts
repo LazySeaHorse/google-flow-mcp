@@ -39,8 +39,8 @@ export interface CreateCharacterInput {
   name: string;
   description?: string;
   voice?: string;
-  model?: "nano-banana-2" | "nano-banana-pro";
-  preset?: "familiar" | "eccentric" | "wicked" | "fantastical";
+  model?: string;
+  preset?: "familiar" | "eccentric" | "wicked" | "fantastical" | "professional" | "wildcard";
   images: string[];
   fromProject: string[];
   project?: string;

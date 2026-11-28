@@ -78,8 +78,10 @@ describe("character schema", () => {
     expect(c.description).toBe("brave warrior");
     expect(c.voice).toBe("Alto");
   });
-  it("rejects an unknown model", () => {
-    expect(() => parseCharacter({ name: "X", prompt: "x", model: "dall-e" })).toThrow();
+  it("takes a loose model name (resolved against Flow's live menu later) but rejects an unknown preset", () => {
+    expect(parseCharacter({ name: "X", prompt: "x", model: "pro" }).model).toBe("pro");
+    expect(parseCharacter({ name: "X", prompt: "x", preset: "wildcard" }).preset).toBe("wildcard");
+    expect(() => parseCharacter({ name: "X", prompt: "x", preset: "hero" })).toThrow();
   });
   it("rejects missing name", () => {
     expect(() => parseCharacter({ prompt: "x" })).toThrow();

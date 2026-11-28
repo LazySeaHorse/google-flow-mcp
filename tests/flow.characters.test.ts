@@ -46,4 +46,29 @@ describe("CharacterPage", () => {
       await browser.close();
     }
   });
+
+  it("lists characters from the current tile grid (role=group tiles titled by aria-label)", async () => {
+    const browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    try {
+      await page.route("**/project/abc", async (route) => {
+        await route.fulfill({
+          contentType: "text/html",
+          body: `
+            <button>accessibility_new Characters</button>
+            <div role="group" aria-label="Marlo"><img src="https://example.test/marlo.png"><span>Marlo</span></div>
+            <div role="group" aria-label="Untitled character"><span>Untitled character</span></div>
+          `
+        });
+      });
+      await page.goto("https://flow.google.com/project/abc");
+      const characters = await new CharacterPage(page).listCharacters();
+      expect(characters).toEqual([
+        { name: "Marlo", thumbnailUrl: "https://example.test/marlo.png" },
+        { name: "Untitled character" }
+      ]);
+    } finally {
+      await browser.close();
+    }
+  }, 30000);
 });

@@ -1,5 +1,5 @@
 import type { Locator, Page } from "playwright";
-import { UiContractError } from "../errors.js";
+import { GenerationFailedError, UiContractError } from "../errors.js";
 import { normalizeName, resolveModel } from "./models.js";
 
 // Click the element marked with data-gflow-pick. The marking evaluate already proved the
@@ -238,7 +238,8 @@ export async function dismissOpenLayers(page: Page): Promise<void> {
 }
 
 export const FLOW_BASE = "https://flow.google.com";
-export type ProjectSub = "" | "characters" | "tools" | "create-tool";
+// "character" is the new-character editor (the old "characters" path is a 404 in current Flow).
+export type ProjectSub = "" | "character" | "characters" | "tools" | "create-tool";
 
 export function projectIdFromUrl(url: string): string | undefined {
   const m = url.match(/\/project\/([0-9a-f-]+)/i);
@@ -367,18 +368,47 @@ export async function uploadMedia(page: Page, triggerText: RegExp, filePath: str
   await confirmPicker(page, dialog);
 }
 
-// Open the media picker and pick an existing project asset whose label matches `name`.
-// VERIFY LIVE (later): the picker's tab + asset tiles.
+// Flow's "Add ingredients" picker lives in the CDK overlay: tabs (All, Images, Videos, Voices, Characters, ...),
+// a search box, a list of assets (`[role=option]`, title on the first line, type on the second) and an
+// "Add to prompt" button. Pick an asset by its exact title and confirm. A wrong name is a per-job error that
+// lists what the picker does contain, rather than a silent no-op that generates without the reference.
+const PICKER = ".cdk-overlay-container";
+
+export async function pickAssetByName(page: Page, name: string, tab?: RegExp): Promise<void> {
+  const options = page.locator(`${PICKER} [role=option]`);
+  await options.first().waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
+  if (tab) {
+    await page.locator(`${PICKER} [role=tab]`).filter({ hasText: tab }).first().click().catch(() => undefined);
+    await page.waitForTimeout(600);
+  }
+  const wanted = options.filter({ has: page.getByText(name, { exact: true }) }).first();
+  const found = await wanted.waitFor({ state: "visible", timeout: 8000 }).then(() => true).catch(() => false);
+  if (!found) {
+    const titles = (await options.allInnerTexts()).map((t) => t.split("\n")[0]?.trim()).filter(Boolean).slice(0, 12);
+    await dismissOpenLayers(page);
+    throw new GenerationFailedError(`"${name}" was not found in Flow's asset picker${tab ? ` (${tab.source} tab)` : ""}. It has: ${titles.join(", ") || "nothing"}.`);
+  }
+  await wanted.click();
+  // Characters are added the moment they are clicked (the picker closes); images show a preview with an
+  // "Add to prompt" button. Handle both: confirm if the button shows up, otherwise accept that it closed.
+  const confirm = page.locator(`${PICKER} button`).filter({ hasText: /add to (prompt|scene|character)/i }).first();
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    if (!(await options.first().isVisible().catch(() => false))) return;
+    if (await confirm.isVisible().catch(() => false)) {
+      await confirm.click();
+      break;
+    }
+    await page.waitForTimeout(200);
+  }
+  await options.first().waitFor({ state: "hidden", timeout: 10000 }).catch(() => undefined);
+}
+
+// Open the media picker from `triggerText` and pick an existing project asset by title.
 export async function addFromProject(page: Page, triggerText: RegExp, name: string): Promise<void> {
   const trigger = page.locator("button").filter({ hasText: triggerText }).first();
   await trigger.click().catch(() => undefined);
-  const dialog = page.locator("[role=dialog],[aria-modal=true]").first();
-  await dialog.waitFor({ state: "visible", timeout: 10000 });
-
-  const tile = dialog.getByText(name, { exact: true }).first();
-  await tile.waitFor({ state: "visible", timeout: 15000 });
-  await tile.click();
-  await confirmPicker(page, dialog);
+  await pickAssetByName(page, name);
 }
 
 export async function confirmPicker(page: Page, dialog: Locator): Promise<void> {

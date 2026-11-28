@@ -332,11 +332,8 @@ export function createProgram(options: CreateProgramOptions = {}): Command {
     .requiredOption("--name <name>", "character name")
     .option("--description <text>", "character info (how the character acts)")
     .option("--voice <voice>", "voice to assign to the character")
-    .option("--model <model>", "nano-banana-2 or nano-banana-pro", (v) => {
-      if (!["nano-banana-2", "nano-banana-pro"].includes(v)) throw new InvalidArgumentError("must be nano-banana-2 or nano-banana-pro");
-      return v;
-    })
-    .option("--preset <preset>", "familiar|eccentric|wicked|fantastical")
+    .option("--model <model>", "model name, matched loosely against Flow's menu (e.g. pro, nano-banana-2.1)")
+    .option("--preset <preset>", "familiar|eccentric|wicked|fantastical|professional|wildcard")
     .option("--image <path...>", "reference image(s) to upload")
     .option("--from-project <name...>", "reference asset name(s) from the project")
     .option("--out <path>", "output directory", "./gflow-output")

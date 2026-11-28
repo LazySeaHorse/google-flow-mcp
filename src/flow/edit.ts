@@ -3,7 +3,7 @@ import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { downloadResult } from "./download.js";
-import { findMediaSrc, lookupMedia, readMediaRefs, resultSrcs } from "./media.js";
+import { findMediaSrc, lookupMedia, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
 import { flowLocators } from "./locators.js";
 import type { EditAutomation, EditMediaInput, EditMediaResult, FlowArtifact, ProjectMedia } from "./types.js";
 import { addFromProject, projectSubUrl, resolveExistingProject, uploadMedia } from "./ui.js";
@@ -58,7 +58,7 @@ export class EditPage implements EditAutomation {
     await editBox.pressSequentially(input.prompt, { delay: 8 });
 
     const locators = flowLocators(this.page);
-    const before = new Set(await this.resultSrcs());
+    const before = await snapshotKeys(this.page);
     const submit = this.page.locator("button").filter({ hasText: /arrow_forward/ }).first();
     await submit.click();
 
@@ -111,10 +111,6 @@ export class EditPage implements EditAutomation {
     await this.page.waitForTimeout(500);
   }
 
-  private resultSrcs(): Promise<string[]> {
-    return resultSrcs(this.page);
-  }
-
   private async waitForResults(
     before: Set<string>,
     timeoutMs: number,
@@ -128,11 +124,11 @@ export class EditPage implements EditAutomation {
       if (await locators.failedMarker.first().isVisible().catch(() => false)) {
         throw new GenerationFailedError("Flow reported the edit failed.");
       }
-      const added = (await this.resultSrcs()).filter((s) => !before.has(s));
+      const added = await newResultSrcs(this.page, before);
       if (added.length > 0) return added;
       await this.page.waitForTimeout(1500);
     }
-    const added = (await this.resultSrcs()).filter((s) => !before.has(s));
+    const added = await newResultSrcs(this.page, before);
     if (added.length > 0) return added;
     throw new GenerationFailedError("Timed out waiting for edit results.");
   }

@@ -39,6 +39,38 @@ export async function readMediaRefs(page: Page, opts: { allowData?: boolean } = 
   }, opts.allowData ?? false);
 }
 
+/** Stable identity of a result: its media UUID when the element exposes one, else its src. */
+export const mediaKey = (r: { id?: string; src: string }): string => r.id ?? r.src;
+
+/**
+ * Identities of everything currently rendered. Jobs snapshot this before submitting and then look for keys that
+ * were not there. Keying by src is not enough: Flow swaps an existing tile's src when the grid re-renders
+ * (new tile pushes it into another row, a different size variant loads...), which made an old image look like a
+ * brand-new result and ended a job seconds after submitting.
+ */
+export async function snapshotKeys(page: Page, type?: "image" | "video", opts: { allowData?: boolean } = {}): Promise<Set<string>> {
+  const refs = await readMediaRefs(page, opts);
+  return new Set(refs.filter((r) => !type || r.type === type).map(mediaKey));
+}
+
+/** Srcs of results whose identity is not in `before`, one per identity, in DOM order. */
+export async function newResultSrcs(
+  page: Page,
+  before: Set<string>,
+  type?: "image" | "video",
+  opts: { allowData?: boolean } = {}
+): Promise<string[]> {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const r of await readMediaRefs(page, opts)) {
+    const key = mediaKey(r);
+    if ((type && r.type !== type) || before.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(r.src);
+  }
+  return out;
+}
+
 /** Result srcs in DOM order, optionally restricted to one media type. */
 export async function resultSrcs(page: Page, type?: "image" | "video", opts: { allowData?: boolean } = {}): Promise<string[]> {
   const refs = await readMediaRefs(page, opts);

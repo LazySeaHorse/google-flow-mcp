@@ -439,8 +439,8 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
       inputSchema: {
         name: z.string().min(1),
         prompt: z.string().min(1).describe("Character description"),
-        preset: z.enum(["familiar", "eccentric", "wicked", "fantastical"]).optional(),
-        model: z.enum(["nano-banana-2", "nano-banana-pro"]).optional(),
+        preset: z.enum(["familiar", "eccentric", "wicked", "fantastical", "professional", "wildcard"]).optional(),
+        model: z.string().optional().describe("Loose model name, see settings()"),
         image_files: z.array(z.string()).optional().describe("Local reference image paths"),
         force
       },
