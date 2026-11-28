@@ -9,9 +9,13 @@ export function flowLocators(page: Page) {
     // for `doctor`; the prompt box only exists once a project is open.
     dashboardMarker: page.getByRole("button", { name: /new project/i }),
     newProjectButton: page.getByRole("button", { name: /new project/i }),
-    // Submit button: "Create" carrying the arrow_forward icon (disabled until the prompt
-    // has text). The sibling "add_2 Create" button is a different control.
-    submitButton: page.locator("button", { hasText: "Create" }).filter({ hasText: /arrow_forward/ }),
+    // Submit button (disabled until the prompt has text). Live-verified: an icon-only
+    // `button[type=submit][aria-label="Start generation"]` whose text is just "arrow_forward".
+    // Older Flow builds labelled it "Create" + arrow_forward (the sibling "add_2 Create" button
+    // is a different control), so keep that as a fallback.
+    submitButton: page
+      .locator('button[aria-label="Start generation"]')
+      .or(page.locator("button", { hasText: "Create" }).filter({ hasText: /arrow_forward/ })),
     // The model/settings pill (e.g. "🍌 Nano Banana 2 / crop_16_9 / x2") opens the popover
     // with Image/Video mode, aspect ratio, output count and model.
     settingsButton: page.locator("button").filter({ hasText: /crop_(16_9|9_16|square|portrait|landscape)/ }),

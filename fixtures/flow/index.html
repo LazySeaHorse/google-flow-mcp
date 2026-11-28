@@ -6,10 +6,11 @@
   </head>
   <body>
     <main data-testid="flow-ready">
-      <!-- Mirrors the real Flow editor: a contenteditable prompt and a "Create" submit
-           button that enables once the prompt has text, plus result <img> elements. -->
+      <!-- Mirrors the real Flow editor: a contenteditable prompt and an icon-only
+           "Start generation" submit button that enables once the prompt has text,
+           plus result <img> elements. -->
       <div id="prompt" role="textbox" contenteditable="true" aria-label="Prompt"></div>
-      <button id="create" disabled>arrow_forwardCreate</button>
+      <button id="create" type="submit" aria-label="Start generation" disabled>arrow_forward</button>
       <section id="results"></section>
     </main>
     <script>
