@@ -42,6 +42,16 @@ async function loadSharp(): Promise<Sharp> {
   }
 }
 
+/** "1376x768" for an image file, or undefined when sharp is unavailable or the file cannot be read. */
+export async function imageSize(path: string): Promise<string | undefined> {
+  try {
+    const meta = await (await loadSharp())(path).metadata();
+    return meta.width && meta.height ? `${meta.width}x${meta.height}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function clampDim(maxDim: number | undefined): number {
   const value = Math.round(maxDim ?? DEFAULT_MAX_DIM);
   return Math.min(Math.max(value, 64), MAX_ALLOWED_DIM);

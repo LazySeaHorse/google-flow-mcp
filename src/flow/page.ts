@@ -14,7 +14,7 @@ import { findMediaSrc, mediaIdForSrc, mediaKey, newResultSrcs, readMediaRefs, sn
 import type { GFlowJob } from "../jobs/schema.js";
 import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult, UploadedFile } from "./types.js";
 import { flowLocators } from "./locators.js";
-import { UiContractError } from "../errors.js";
+import { GFlowError, UiContractError } from "../errors.js";
 import { assetToken, dismissOpenLayers, pickAssetByName, pickAssetBySrc, setVideoLength, uploadViaPicker, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
 
 // Flow's canonical home. It used to live at labs.google/fx/tools/flow, which still redirects here.
@@ -85,11 +85,22 @@ export class FlowPage implements FlowAutomation {
       await this.ensureProject();
     }
     await this.assertReady();
-    await this.applySettings(input.job);
+    // Unnamed UI errors ("locator.click: Timeout 20000ms") say nothing about where they happened; name the step.
+    const step = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+      try {
+        return await fn();
+      } catch (error) {
+        if (error instanceof Error && !(error instanceof GFlowError) && !error.message.startsWith("[")) error.message = `[${name}] ${error.message}`;
+        throw error;
+      }
+    };
+    await step("clear prompt bar", () => this.clearPromptBar());
+    await step("apply settings", () => this.applySettings(input.job));
 
     if (input.job.type === "video") {
-      if (input.job.startFrame) await this.uploadFrame("Start", input.job.startFrame);
-      if (input.job.endFrame) await this.uploadFrame("End", input.job.endFrame);
+      const { startFrame, endFrame } = input.job;
+      if (startFrame) await step("start frame", () => this.uploadFrame("Start", startFrame));
+      if (endFrame) await step("end frame", () => this.uploadFrame("End", endFrame));
     }
 
     if ((await locators.promptBox.count()) === 0) {
@@ -97,13 +108,13 @@ export class FlowPage implements FlowAutomation {
     }
 
     for (const name of input.job.character ?? []) {
-      await this.referenceCharacter(name);
+      await step(`attach character ${name}`, () => this.referenceCharacter(name));
     }
-    if (input.job.ingredients.length > 0) await this.addIngredients(input.job.ingredients);
+    if (input.job.ingredients.length > 0) await step("attach reference images", () => this.addIngredients(input.job.ingredients));
 
     const before = await snapshotKeys(this.page, input.job.type, { allowData: true });
-    await this.fillPrompt(input.job.prompt);
-    await this.submit();
+    await step("type prompt", () => this.fillPrompt(input.job.prompt));
+    await step("submit", () => this.submit());
 
     const generationTimeoutSeconds = input.job.timeout ?? (input.job.type === "video" ? 1800 : 900);
     const newSrcs = await this.waitForResults(before, input.job.outputs, generationTimeoutSeconds * 1000, input.job.type);
@@ -327,6 +338,16 @@ export class FlowPage implements FlowAutomation {
       out.push({ file, mediaId: id });
     }
     return out;
+  }
+
+  // Flow keeps references on the prompt bar after a job is submitted, and an attached character or image is then
+  // hidden from the picker, so re-attaching it fails ("not found ... It has: nothing"). Start from an empty bar.
+  private async clearPromptBar(): Promise<void> {
+    const clear = this.page.locator('button[aria-label="Clear prompt"]').first();
+    if (await clear.isVisible().catch(() => false)) {
+      await clear.click().catch(() => undefined);
+      await this.page.waitForTimeout(500);
+    }
   }
 
   // Attach existing project media (by media id) as reference ingredients. Primary path is what a person does:

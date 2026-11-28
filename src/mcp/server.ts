@@ -20,7 +20,7 @@ import { assertPromptClean } from "./guard.js";
 import { formatSettings, parseSettings, validateChanges, type Defaults, type Mode } from "./settings.js";
 import { SerialQueue, type JobRecord } from "./queue.js";
 import type { AliasRegistry } from "./registry.js";
-import { contactSheet, extractFrames, MAX_FRAMES, toSmallJpeg } from "./visual.js";
+import { contactSheet, extractFrames, imageSize, MAX_FRAMES, toSmallJpeg } from "./visual.js";
 
 // --------------------------------------------------------------------------- public surface
 
@@ -103,6 +103,8 @@ interface JobItem {
   alias?: string;
   type: "image" | "video" | "scene";
   path: string;
+  /** "1376x768" for images, so a wrong ratio is visible without looking at the picture. */
+  size?: string;
 }
 
 interface JobOutput {
@@ -123,7 +125,12 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
 
   let tmpCounter = 0;
   const tmpJobId = (): string => `mcp-${Date.now().toString(36)}-${++tmpCounter}`;
-  const rel = (absolute: string): string => relative(process.cwd(), absolute) || absolute;
+  // Relative to the working directory when that is shorter and stays inside it; otherwise the absolute path, so
+  // an agent never gets "../../../../Users/..." to decode.
+  const rel = (absolute: string): string => {
+    const r = relative(process.cwd(), absolute);
+    return r === "" || r.startsWith("..") ? absolute : r;
+  };
   const outDirFor = (projectId: string): string => join(deps.outRoot, shortId(projectId));
 
   async function requireProject(): Promise<string> {
@@ -166,12 +173,12 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
   }
 
   /** Give uploaded files aliases. The original file is the local copy (nothing is moved or renamed). */
-  function registerUploads(projectId: string, uploaded: UploadedFile[]): JobOutput {
+  async function registerUploads(projectId: string, uploaded: UploadedFile[]): Promise<JobOutput> {
     const items: JobItem[] = [];
     for (const { file, mediaId } of uploaded) {
       const alias = aliasOf(projectId, mediaId);
       catalog.set(projectId, mediaId, { type: "image", path: file, prompt: `uploaded ${basename(file)}` });
-      items.push({ alias, type: "image", path: rel(file) });
+      items.push({ alias, type: "image", path: rel(file), size: await imageSize(file) });
     }
     return { items };
   }
@@ -192,6 +199,14 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         items.push({ type, path: rel(artifact.path) });
         continue;
       }
+      // A new job can never produce media we already hold a file for. If it seems to, the job picked up an old tile
+      // instead of its own result: say so rather than reporting success with a previous image (and do not overwrite
+      // the earlier file/metadata).
+      const known = catalog.get(projectId, artifact.mediaId);
+      if (known?.path && existsSync(known.path)) {
+        const earlier = registry.peekAlias(projectId, artifact.mediaId) ?? "an earlier image";
+        throw new GFlowError("STALE_RESULT", `Flow returned "${earlier}", which already existed, so this job's own image was not captured. Run it again.`);
+      }
       const alias = aliasOf(projectId, artifact.mediaId);
       const dir = outDirFor(projectId);
       await mkdir(dir, { recursive: true });
@@ -208,7 +223,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         ratio: meta.ratio,
         duration: meta.duration
       });
-      items.push({ alias, type, path: rel(finalPath) });
+      items.push({ alias, type, path: rel(finalPath), size: type === "image" ? await imageSize(finalPath) : undefined });
     }
     return { items };
   }
@@ -235,7 +250,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         const header = `${record.id} done ${formatDuration((record.finishedAt ?? now) - (record.startedAt ?? record.createdAt))}${
           output?.note ? ` · ${output.note}` : ""
         }`;
-        const lines = (output?.items ?? []).map((item) => `${item.alias ?? "?"}  ${item.type}  ${item.path}`);
+        const lines = (output?.items ?? []).map((item) => `${item.alias ?? "?"}  ${item.type}  ${item.size ? `${item.size}  ` : ""}${item.path}`);
         return [header, ...lines].join("\n");
       }
     }
@@ -300,13 +315,13 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
             upscale: args.upscale
           });
           return queue.submit("image", truncate(oneLine(prompt), 40), async () => {
-            const pid = await backend.ensureProject({ root: true });
+            const pid = await backend.ensureProject({ root: true, fresh: true });
             const { flow } = await backend.automations();
             let runnable = job;
             if (filePaths.length > 0) {
               uploads ??= flow.uploadFiles(filePaths);
               const uploaded = await uploads;
-              registerUploads(pid, uploaded);
+              await registerUploads(pid, uploaded);
               runnable = { ...job, ingredients: [...job.ingredients, ...uploaded.map((u) => u.mediaId)] };
             }
             const result = await flow.runJob({ job: runnable, outDir: outDirFor(pid) });
@@ -363,7 +378,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           upscale: args.upscale
         });
         const record = queue.submit("video", truncate(oneLine(args.prompt), 40), async () => {
-          const pid = await backend.ensureProject({ root: true });
+          const pid = await backend.ensureProject({ root: true, fresh: true });
           const { flow } = await backend.automations();
           const result = await flow.runJob({ job, outDir: outDirFor(pid) });
           const out = await finalize(pid, result.artifacts, {
@@ -393,7 +408,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         await requireProject();
         const files = resolveUploadPaths(args.files);
         const record = queue.submit("upload", truncate(files.map((f) => basename(f)).join(", "), 40), async () => {
-          const pid = await backend.ensureProject({ root: true });
+          const pid = await backend.ensureProject({ root: true, fresh: true });
           const { flow } = await backend.automations();
           return registerUploads(pid, await flow.uploadFiles(files));
         });
@@ -421,7 +436,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         assertPromptClean(args.prompt, registry.liveAliases(projectId), args.force);
         const mediaId = registry.resolve(projectId, args.media);
         const record = queue.submit("edit", truncate(oneLine(args.prompt), 40), async () => {
-          const pid = await backend.ensureProject({ root: true });
+          const pid = await backend.ensureProject({ root: true, fresh: true });
           const { edit } = await backend.automations();
           const result = await edit.editMedia({
             mediaId,
@@ -551,16 +566,17 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     {
       title: "Job status",
       description:
-        "Status of background job(s). On completion: one line per result (alias, type, file path). job: an id (j3), several (j1,j2), or omit for all. wait (seconds, max 55) blocks until they finish.",
+        "Status of background job(s). On completion: one line per result (alias, type, file path). job: an id (j3), several (j1,j2), or omit for the latest 6. wait (seconds, max 55) blocks until they finish.",
       inputSchema: {
-        job: z.string().optional().describe("Job id(s), comma-separated; omit for all jobs"),
+        job: z.string().optional().describe("Job id(s), comma-separated; omit for the latest 6"),
         wait: z.number().int().min(0).max(55).optional()
       },
       annotations: { readOnlyHint: true, openWorldHint: false }
     },
     (args) =>
       guarded(async () => {
-        const ids = args.job ? args.job.split(/[\s,]+/).filter(Boolean) : queue.list().map((r) => r.id);
+        // No id: the most recent jobs only, so a long session does not replay its whole history on every poll.
+        const ids = args.job ? args.job.split(/[\s,]+/).filter(Boolean) : queue.list().slice(-6).map((r) => r.id);
         if (ids.length === 0) return text("no jobs yet");
         // One wait budget shared by all ids: each is awaited in turn with whatever time is left.
         const deadline = Date.now() + (args.wait ?? 0) * 1000;

@@ -61,6 +61,8 @@ interface Harness {
     failWith?: Error;
     scenes: Array<{ id: string; name?: string }>;
     uploadCalls: string[][];
+    /** Make the next generation report this media id (simulates a job picking up an old tile). */
+    nextMediaId?: string;
   };
   registry: AliasRegistry;
   catalog: MediaCatalog;
@@ -93,7 +95,8 @@ async function harness(options: { visualTools?: boolean; project?: string | unde
       state.runCalls.push(job as unknown as Record<string, unknown>);
       await state.gate;
       if (state.failWith) throw state.failWith;
-      const mediaId = U(state.mediaCounter++);
+      const mediaId = state.nextMediaId ?? U(state.mediaCounter++);
+      state.nextMediaId = undefined;
       const isVideo = job.type === "video";
       const path = join(outDir, `${job.id}-001.${isVideo ? "mp4" : "png"}`);
       if (isVideo) {
@@ -363,6 +366,31 @@ describe("generation lifecycle", () => {
     const bad = await h.call("generate_image", { prompt: "x", refs: ["nonesuch"] });
     expect(bad.isError).toBe(true);
     expect(h.state.runCalls).toHaveLength(3);
+  });
+
+  it("fails a job whose 'result' is media we already hold, instead of reporting success with an old image", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "the real first image" }); // alpha, media id U(100)
+    const firstFile = String(h.catalog.get(PROJECT, U(100))?.path);
+
+    h.state.nextMediaId = U(100); // the second job wrongly picks up the first image again
+    const done = await h.call("generate_image", { prompt: "a different image" });
+    expect(done.isError).toBe(false);
+    const status = await h.call("get_job", { job: "j2", wait: 20 });
+    expect(status.text).toContain("STALE_RESULT");
+    expect(status.text).toContain("alpha");
+    // nothing was overwritten or re-labelled
+    expect(String(h.catalog.get(PROJECT, U(100))?.path)).toBe(firstFile);
+    expect(h.catalog.get(PROJECT, U(100))?.prompt).toBe("the real first image");
+  });
+
+  it("job lines show the image size; bare get_job lists only the latest six jobs", async () => {
+    const h = await harness();
+    for (let i = 1; i <= 8; i += 1) await runToCompletion(h, "generate_image", { prompt: `p${i}` });
+    const first = await h.call("get_job", { job: "j1" });
+    expect(first.text).toMatch(/^[a-z]+ {2}image {2}800x600 {2}/m);
+    const latest = (await h.call("get_job")).text.split("\n").filter((l) => /^j\d+ done /.test(l));
+    expect(latest.map((l) => l.split(" ")[0])).toEqual(["j3", "j4", "j5", "j6", "j7", "j8"]);
   });
 
   it("never leaks the media UUID into tool output", async () => {

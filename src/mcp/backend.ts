@@ -44,9 +44,11 @@ export interface FlowBackend {
   /**
    * Make sure the tab is on the active project (by URL, never by name) and return its id.
    * `root` also leaves any sub-view (characters, scene editor...) so the prompt box is available.
+   * `fresh` always reloads the project root: jobs start from a clean page (no leftover references in the prompt bar,
+   * All-media view, grid scrolled to the top).
    * Throws instead of ever creating a new project.
    */
-  ensureProject(opts?: { root?: boolean }): Promise<string>;
+  ensureProject(opts?: { root?: boolean; fresh?: boolean }): Promise<string>;
   /**
    * Scan the active project's media. `complete` is true only when the grid was scrolled to its end and
    * stopped growing, i.e. an id missing from `media` really is gone from Flow (not merely scrolled out
@@ -218,7 +220,7 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
     );
   }
 
-  async function ensureProject(opts?: { root?: boolean }): Promise<string> {
+  async function ensureProject(opts?: { root?: boolean; fresh?: boolean }): Promise<string> {
     const page = await pageOf();
     const target = pinned ?? projectIdFromUrl(page.url());
     if (!target) throw new ProjectRequiredError();
@@ -227,7 +229,7 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
     const rootUrl = projectSubUrl(target, "");
     const onProject = projectIdFromUrl(page.url()) === target;
     const atRoot = onProject && page.url().replace(/[?#].*$/, "").replace(/\/$/, "") === rootUrl;
-    if (!onProject || (opts?.root && !atRoot)) {
+    if (!onProject || opts?.fresh || (opts?.root && !atRoot)) {
       await page.goto(rootUrl, { waitUntil: "domcontentloaded" });
       await flowLocators(page).promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
     }
