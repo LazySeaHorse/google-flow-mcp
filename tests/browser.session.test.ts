@@ -138,9 +138,18 @@ describe("clearStaleSingletonLock", () => {
 
 describe("resolveChromeExecutable", () => {
   it("resolves the real Chrome binary per platform", () => {
-    expect(resolveChromeExecutable("darwin")).toBe("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-    expect(resolveChromeExecutable("win32")).toContain("chrome.exe");
-    expect(resolveChromeExecutable("linux")).toBe("google-chrome");
+    expect(resolveChromeExecutable("darwin", {}, () => false)).toBe("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    expect(resolveChromeExecutable("win32", {}, () => false)).toContain("chrome.exe");
+    expect(resolveChromeExecutable("linux", {}, () => false)).toBe("google-chrome");
+  });
+
+  it("falls back to a per-user ~/Applications Chrome on macOS, preferring /Applications", () => {
+    const env = { HOME: "/Users/u" };
+    const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    const user = "/Users/u/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    expect(resolveChromeExecutable("darwin", env, (p) => p === user)).toBe(user);
+    expect(resolveChromeExecutable("darwin", env, () => true)).toBe(system);
+    expect(resolveChromeExecutable("darwin", env, () => false)).toBe(system);
   });
 
   it("finds a per-user or x86 Chrome on Windows, preferring the first that exists", () => {

@@ -202,7 +202,13 @@ export function resolveChromeExecutable(
 ): string {
   const override = env.GFLOW_CHROME_PATH;
   if (override) return override;
-  if (runtimePlatform === "darwin") return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  if (runtimePlatform === "darwin") {
+    // Machine-wide install first, then a per-user one (~/Applications) for people without admin rights.
+    const suffix = "Google Chrome.app/Contents/MacOS/Google Chrome";
+    const system = `/Applications/${suffix}`;
+    const user = env.HOME ? `${env.HOME}/Applications/${suffix}` : undefined;
+    return [system, user].find((p): p is string => p !== undefined && fileExists(p)) ?? system;
+  }
   if (runtimePlatform === "win32") {
     // Chrome installs per-user (%LOCALAPPDATA%) or machine-wide (64-bit / 32-bit Program Files).
     const suffix = "Google\\Chrome\\Application\\chrome.exe";
