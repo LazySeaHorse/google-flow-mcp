@@ -25,6 +25,13 @@ export interface McpMainOptions {
  * State lives next to the browser profile, under `.gflow/mcp/` in GFLOW_HOME (default: the working
  * directory; override just this with GFLOW_MCP_STATE). Outputs go to `./gflow-output/<project>/` (override with GFLOW_OUT_DIR).
  */
+/** Pause between consecutive jobs. Default 6s; GFLOW_JOB_GAP_MS=0 disables it. */
+function jobGapMs(): number {
+  const raw = process.env.GFLOW_JOB_GAP_MS;
+  const value = raw === undefined || raw.trim() === "" ? 6000 : Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : 6000;
+}
+
 export async function runMcpServer(options: McpMainOptions): Promise<void> {
   const stateDir = resolve(process.env.GFLOW_MCP_STATE ?? join(gflowHome(), ".gflow", "mcp"));
   const outRoot = resolve(process.env.GFLOW_OUT_DIR ?? join(process.cwd(), "gflow-output"));
@@ -37,6 +44,7 @@ export async function runMcpServer(options: McpMainOptions): Promise<void> {
     catalog: new MediaCatalog(join(stateDir, "catalog.json")),
     outRoot,
     visualTools,
+    jobGapMs: jobGapMs(),
     version: options.version
   });
 

@@ -41,6 +41,8 @@ export interface QueueOptions {
   /** Errors that halt the queue. */
   isHardStop?: (error: unknown) => boolean;
   now?: () => number;
+  /** Minimum pause between the end of one job and the start of the next (0 = none). */
+  gapMs?: number;
 }
 
 export class QueueHaltedError extends Error {
@@ -66,6 +68,8 @@ export class SerialQueue {
   private readonly maxHistory: number;
   private readonly isHardStop: (error: unknown) => boolean;
   private readonly now: () => number;
+  private readonly gapMs: number;
+  private lastJobEnd = 0;
   private running = false;
   private counter = 0;
   private halted?: string;
@@ -74,6 +78,7 @@ export class SerialQueue {
     this.maxHistory = options.maxHistory ?? 50;
     this.isHardStop = options.isHardStop ?? (() => false);
     this.now = options.now ?? Date.now;
+    this.gapMs = Math.max(0, options.gapMs ?? 0);
   }
 
   /** Queue a background job and return its record immediately. */
@@ -172,6 +177,12 @@ export class SerialQueue {
         return;
       }
 
+      // Pace back-to-back jobs: Flow flagged rapid-fire generations as "unusual activity" and failed them.
+      if (item.record && this.gapMs > 0 && this.lastJobEnd > 0) {
+        const wait = this.lastJobEnd + this.gapMs - Date.now();
+        if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait));
+      }
+
       if (item.record) {
         item.record.state = "running";
         item.record.startedAt = this.now();
@@ -192,6 +203,7 @@ export class SerialQueue {
         item.settle({ ok: false, error });
       }
     } finally {
+      if (item.record) this.lastJobEnd = Date.now();
       this.running = false;
       void this.pump();
     }

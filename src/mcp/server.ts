@@ -34,6 +34,8 @@ export interface ServerDeps {
   visualTools: boolean;
   version?: string;
   queue?: SerialQueue;
+  /** Minimum pause between consecutive jobs when no queue is injected (default 0). */
+  jobGapMs?: number;
 }
 
 export interface GflowMcp {
@@ -112,7 +114,7 @@ interface JobOutput {
 
 export function createGflowMcp(deps: ServerDeps): GflowMcp {
   const { backend, registry, catalog } = deps;
-  const queue = deps.queue ?? new SerialQueue({ isHardStop: isQueueHardStop });
+  const queue = deps.queue ?? new SerialQueue({ isHardStop: isQueueHardStop, gapMs: deps.jobGapMs });
   const server = new McpServer(
     { name: "gflow", version: deps.version ?? "0.0.0" },
     { instructions: INSTRUCTIONS }
@@ -186,9 +188,10 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     return { items };
   }
 
-  function queuedMessage(record: JobRecord): string {
-    const ahead = queue.pending - 1;
-    let message = `${record.id} queued (${record.kind})${ahead > 0 ? `, ${ahead} ahead` : ""}`;
+  function queuedMessage(input: JobRecord | JobRecord[]): string {
+    const records = Array.isArray(input) ? input : [input];
+    const ahead = queue.pending - records.length;
+    let message = `${records.map((r) => r.id).join(",")} queued (${records[0].kind})${ahead > 0 ? `, ${ahead} ahead` : ""}`;
     if (queue.haltReason) message += `\nqueue halted (${queue.haltReason}): fix the cause, then call resume_queue and resubmit.`;
     return message;
   }
@@ -229,9 +232,9 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     {
       title: "Generate image",
       description:
-        "Queue an image generation in Flow. Returns a job id immediately; poll get_job. Never put media aliases in the prompt.",
+        "Queue image generation in Flow. prompt may be a list: one job per prompt, same settings. Returns job id(s) immediately; poll get_job. Never put media aliases in a prompt.",
       inputSchema: {
-        prompt: z.string().min(1),
+        prompt: z.union([z.string().min(1), z.array(z.string().min(1)).min(1).max(12)]),
         model: z.string().optional().describe("Loose name; see settings() for the choices"),
         ratio: ratio.optional(),
         outputs: z.number().int().min(1).max(4).optional(),
@@ -244,27 +247,31 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     (args) =>
       guarded(async () => {
         const projectId = await requireProject();
-        assertPromptClean(args.prompt, registry.liveAliases(projectId), args.force);
+        const prompts = Array.isArray(args.prompt) ? args.prompt : [args.prompt];
+        // Validate every prompt before queuing any, so a bad one does not leave a half-submitted batch.
+        for (const prompt of prompts) assertPromptClean(prompt, registry.liveAliases(projectId), args.force);
         const d = defaults.image;
         const model = args.model ?? d.model;
         const ratioChoice = args.ratio ?? d.ratio;
-        const job = parseImageJob({
-          type: "image",
-          id: tmpJobId(),
-          prompt: args.prompt,
-          model,
-          ratio: ratioChoice,
-          outputs: args.outputs ?? d.outputs ?? 1,
-          character: args.characters ?? [],
-          upscale: args.upscale
+        const records = prompts.map((prompt) => {
+          const job = parseImageJob({
+            type: "image",
+            id: tmpJobId(),
+            prompt,
+            model,
+            ratio: ratioChoice,
+            outputs: args.outputs ?? d.outputs ?? 1,
+            character: args.characters ?? [],
+            upscale: args.upscale
+          });
+          return queue.submit("image", truncate(oneLine(prompt), 40), async () => {
+            const pid = await backend.ensureProject({ root: true });
+            const { flow } = await backend.automations();
+            const result = await flow.runJob({ job, outDir: outDirFor(pid) });
+            return finalize(pid, result.artifacts, { prompt, model, ratio: ratioChoice, type: "image" });
+          });
         });
-        const record = queue.submit("image", truncate(oneLine(args.prompt), 40), async () => {
-          const pid = await backend.ensureProject({ root: true });
-          const { flow } = await backend.automations();
-          const result = await flow.runJob({ job, outDir: outDirFor(pid) });
-          return finalize(pid, result.artifacts, { prompt: args.prompt, model, ratio: ratioChoice, type: "image" });
-        });
-        return text(queuedMessage(record));
+        return text(queuedMessage(records));
       })
   );
 
@@ -475,18 +482,32 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     {
       title: "Job status",
       description:
-        "Status of a background job. On completion returns one line per result: alias, type, file path. Set wait (seconds, max 55) to block until it finishes.",
+        "Status of background job(s). On completion: one line per result (alias, type, file path). job: an id (j3), several (j1,j2), or omit for all. wait (seconds, max 55) blocks until they finish.",
       inputSchema: {
-        job: z.string().describe("Job id, e.g. j3"),
+        job: z.string().optional().describe("Job id(s), comma-separated; omit for all jobs"),
         wait: z.number().int().min(0).max(55).optional()
       },
       annotations: { readOnlyHint: true, openWorldHint: false }
     },
     (args) =>
       guarded(async () => {
-        const record = await queue.wait(args.job, (args.wait ?? 0) * 1000);
-        if (!record) return failure(new GFlowError("JOB_UNKNOWN", `No job "${args.job}". Jobs reset when the server restarts.`));
-        return text(formatJob(record) + (record.state === "queued" || record.state === "running" ? haltedSuffix() : ""));
+        const ids = args.job ? args.job.split(/[\s,]+/).filter(Boolean) : queue.list().map((r) => r.id);
+        if (ids.length === 0) return text("no jobs yet");
+        // One wait budget shared by all ids: each is awaited in turn with whatever time is left.
+        const deadline = Date.now() + (args.wait ?? 0) * 1000;
+        const lines: string[] = [];
+        let unfinished = false;
+        for (const id of ids) {
+          const record = await queue.wait(id, Math.max(0, deadline - Date.now()));
+          if (!record) {
+            if (args.job && ids.length === 1) return failure(new GFlowError("JOB_UNKNOWN", `No job "${id}". Jobs reset when the server restarts.`));
+            lines.push(`${id} unknown (jobs reset when the server restarts)`);
+            continue;
+          }
+          if (record.state === "queued" || record.state === "running") unfinished = true;
+          lines.push(formatJob(record));
+        }
+        return text(lines.join("\n") + (unfinished ? haltedSuffix() : ""));
       })
   );
 

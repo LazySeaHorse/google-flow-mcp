@@ -260,6 +260,39 @@ describe("generation lifecycle", () => {
     expect(h.catalog.get(PROJECT, h.registry.resolve(PROJECT, "alpha"))).toMatchObject({ type: "image", prompt: "a quiet harbor at dawn" });
   });
 
+  it("queues a list of prompts in one call and get_job waits on all of them", async () => {
+    const h = await harness();
+    const queued = await h.call("generate_image", { prompt: ["a red kite", "a blue kite", "a green kite"], ratio: "1:1" });
+    expect(queued.text).toBe("j1,j2,j3 queued (image)");
+
+    const done = await h.call("get_job", { job: "j1,j2,j3", wait: 30 });
+    const lines = done.text.split("\n");
+    expect(lines.filter((l) => /^j\d done /.test(l))).toHaveLength(3);
+    expect(lines.filter((l) => /\.png$/.test(l))).toHaveLength(3);
+    expect(h.state.runCalls.map((c) => c.prompt)).toEqual(["a red kite", "a blue kite", "a green kite"]);
+    expect(h.state.runCalls.every((c) => c.ratio === "1:1")).toBe(true);
+
+    // no id = every job this session
+    expect((await h.call("get_job")).text.split("\n").filter((l) => /^j\d done /.test(l))).toHaveLength(3);
+  });
+
+  it("checks every prompt of a batch before queuing any", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "first" }); // alpha
+    const res = await h.call("generate_image", { prompt: ["fine prompt", "an alpha in the prompt"] });
+    expect(res.isError).toBe(true);
+    expect(h.state.runCalls).toHaveLength(1); // only the first generation ever ran
+    expect((await h.call("get_job")).text).not.toContain("j2");
+  });
+
+  it("reports unknown ids per line in a multi-id status call", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "one" });
+    const res = await h.call("get_job", { job: "j1,j9" });
+    expect(res.isError).toBe(false);
+    expect(res.text).toContain("j9 unknown");
+  });
+
   it("never leaks the media UUID into tool output", async () => {
     const h = await harness();
     const output = await runToCompletion(h, "generate_image", { prompt: "x" });

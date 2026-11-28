@@ -191,3 +191,19 @@ describe("SerialQueue", () => {
     expect(q.get("j7")?.state).toBe("done");
   });
 });
+
+describe("job pacing", () => {
+  it("waits the configured gap between back-to-back jobs, but not before the first", async () => {
+    const queue = new SerialQueue({ gapMs: 150 });
+    const starts: number[] = [];
+    const job = async (): Promise<void> => {
+      starts.push(Date.now());
+    };
+    const first = queue.submit("image", "a", job);
+    const second = queue.submit("image", "b", job);
+    await queue.wait(first.id, 5000);
+    await queue.wait(second.id, 5000);
+    expect(starts).toHaveLength(2);
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(140);
+  });
+});
