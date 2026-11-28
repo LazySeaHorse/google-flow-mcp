@@ -41,6 +41,8 @@ Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
   `view_media(media=[alias,...], max_dim=512)` returns **one contact sheet for up to 12 images**. Prefer one batched view over many single ones.
   `screenshot` is for debugging a stuck run.
 - One image per prompt (`x1`) is the default. Use `x2`+ only when the user asks for more. `queued (image, x1 each)` confirms the count; the `flow:` line in `settings` is Flow's own screen state, not what jobs use.
+- Prompts keep their line breaks, so one instruction per line is fine. Long prompts (thousands of characters) are fine too.
+- Every image goes into the user's Flow project and stays there. Do not re-run an unchanged prompt hoping for a different result: look at one image first (`view_media`), change the prompt, then run again. Upload a local file once (`upload`) and use its alias; a file path in `refs` is reused only while the server runs.
 - Prefer defaults via `settings` over repeating `model`/`ratio`/`outputs` on every call. Explicit arguments win.
 - `list(kind="media")` is cached and paginated; `refresh=true` rescans Flow (slow). `list(kind="characters")` and
   `scenes` use the browser, so they return `QUEUE_BUSY` while a job runs; wait for the jobs first.

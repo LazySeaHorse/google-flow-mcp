@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -172,10 +172,21 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     });
   }
 
+  /**
+   * Files already uploaded to a project, by path + size + mtime. A job that passes the same file path as a
+   * reference again reuses that upload instead of adding another copy of the image to the project each time.
+   */
+  const uploadedFiles = new Map<string, string>();
+  const uploadKey = (projectId: string, file: string): string => {
+    const st = statSync(file);
+    return `${projectId}|${file}|${st.size}|${st.mtimeMs}`;
+  };
+
   /** Give uploaded files aliases. The original file is the local copy (nothing is moved or renamed). */
   async function registerUploads(projectId: string, uploaded: UploadedFile[]): Promise<JobOutput> {
     const items: JobItem[] = [];
     for (const { file, mediaId } of uploaded) {
+      uploadedFiles.set(uploadKey(projectId, file), mediaId);
       const alias = aliasOf(projectId, mediaId);
       catalog.set(projectId, mediaId, { type: "image", path: file, prompt: `uploaded ${basename(file)}` });
       items.push({ alias, type: "image", path: rel(file), size: await imageSize(file) });
@@ -291,8 +302,13 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         const projectId = await requireProject();
         // Resolve aliases now so an unknown one fails immediately, not minutes into the queue.
         const refs = args.refs ?? [];
-        const filePaths = resolveUploadPaths(refs.filter(isPathLike));
-        const ingredients = refs.filter((ref) => !isPathLike(ref)).map((ref) => registry.resolve(projectId, ref));
+        const allPaths = resolveUploadPaths(refs.filter(isPathLike));
+        const reused = allPaths.map((f) => uploadedFiles.get(uploadKey(projectId, f)));
+        const filePaths = allPaths.filter((_, i) => reused[i] === undefined);
+        const ingredients = [
+          ...refs.filter((ref) => !isPathLike(ref)).map((ref) => registry.resolve(projectId, ref)),
+          ...reused.filter((id): id is string => id !== undefined)
+        ];
         // Local files are uploaded once per call, by whichever job runs first, then shared by the whole batch.
         let uploads: Promise<UploadedFile[]> | undefined;
         const prompts = Array.isArray(args.prompt) ? args.prompt : [args.prompt];
