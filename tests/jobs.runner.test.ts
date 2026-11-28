@@ -29,7 +29,7 @@ describe("runJobs", () => {
         return {
           jobId: input.job.id,
           artifacts: [],
-          flowUrl: "https://labs.google/fx/tools/flow"
+          flowUrl: "https://flow.google.com"
         };
       }
     };

@@ -23,8 +23,9 @@ import { createGflowMcp } from "../src/mcp/server.js";
 
 const A = "aaaaaaaa-1111-4111-8111-111111111111";
 const B = "bbbbbbbb-2222-4222-8222-222222222222";
-const BASE = "https://labs.google/fx/tools/flow";
-const MEDIA_URL = "https://labs.google/fx/api/trpc/media.getMediaUrlRedirect";
+const BASE = "https://flow.google.com";
+// Current Flow serves tiles from opaque /asb/<token> URLs and exposes the media UUID as data-media-id.
+const MEDIA_URL = "https://flow.google.com/asb";
 
 interface FakeStore {
   projects: Record<string, { name: string; media: string[] }>;
@@ -34,10 +35,10 @@ interface FakeStore {
 
 function dashboardHtml(store: FakeStore): string {
   const cards = Object.entries(store.projects)
-    .map(([id, p]) => `<div class="card"><a href="/fx/tools/flow/project/${id}"><span>thumb</span></a><span>${p.name}</span></div>`)
+    .map(([id, p]) => `<div class="card"><a href="/project/${id}"><span>thumb</span></a><span>${p.name}</span></div>`)
     .join("");
   return `<!doctype html><html><body><main>
-    <button id="np" onclick="fetch('/fx/api/__new')">New project</button>${cards}</main></body></html>`;
+    <button id="np" onclick="fetch('/__api/new')">New project</button>${cards}</main></body></html>`;
 }
 
 function projectHtml(id: string, store: FakeStore): string {
@@ -45,20 +46,21 @@ function projectHtml(id: string, store: FakeStore): string {
   const pngB64 = store.png.toString("base64");
   return `<!doctype html><html><body><main>
   <div id="prompt" role="textbox" contenteditable="true" aria-label="Prompt"></div>
-  <button id="create" disabled>arrow_forwardCreate</button>
+  <button id="create" type="submit" aria-label="Start generation" disabled>arrow_forward</button>
   <section id="results"></section>
   <div id="grid" style="height:140px;overflow-y:auto;border:1px solid #999"></div>
 </main><script>
   const PROJECT = ${JSON.stringify(id)};
   const MEDIA = ${media};
   const PNG = "${pngB64}";
-  const mediaUrl = (n) => "${MEDIA_URL}?name=" + n;
+  const mediaUrl = (n) => "${MEDIA_URL}/tok-" + n;
+  const tag = (el, n) => { el.src = mediaUrl(n); el.setAttribute("data-media-id", n); };
   const grid = document.getElementById("grid");
   let shown = 0;
   function more() {                       // lazy grid: 4 items at a time as you scroll to the end
     for (const n of MEDIA.slice(shown, shown + 4)) {
       const img = document.createElement("img");
-      img.src = mediaUrl(n);
+      tag(img, n);
       img.style.cssText = "width:60px;height:60px;display:block";
       grid.appendChild(img);
     }
@@ -72,9 +74,9 @@ function projectHtml(id: string, store: FakeStore): string {
   prompt.addEventListener("input", () => { create.disabled = prompt.textContent.trim().length === 0; });
   create.addEventListener("click", async () => {
     if (create.disabled) return;
-    const name = await (await fetch("/fx/api/__create?project=" + PROJECT)).text();
+    const name = await (await fetch("/__api/create?project=" + PROJECT)).text();
     const tile = document.createElement("img");
-    tile.src = mediaUrl(name);
+    tag(tile, name);
     tile.style.cssText = "width:60px;height:60px";
     tile.addEventListener("click", () => {
       document.querySelectorAll("[role=dialog]").forEach((d) => d.remove());
@@ -101,13 +103,13 @@ function projectHtml(id: string, store: FakeStore): string {
 
 async function installFakeFlow(context: BrowserContext, store: FakeStore): Promise<void> {
   // `await` + discard: route() resolves to void in older Playwright and to a Disposable in newer ones.
-  await context.route("https://labs.google/**", async (route: Route) => {
+  await context.route("https://flow.google.com/**", async (route: Route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     const html = (body: string): Promise<void> => route.fulfill({ contentType: "text/html", body });
 
-    if (path === "/fx/tools/flow" || path === "/fx/tools/flow/") return html(dashboardHtml(store));
-    const sub = path.match(/^\/fx\/tools\/flow\/project\/([0-9a-f-]+)(\/[a-z-]+)?$/);
+    if (path === "/") return html(dashboardHtml(store));
+    const sub = path.match(/^\/project\/([0-9a-f-]+)(\/[a-z-]+)?$/);
     if (sub && store.projects[sub[1]]) {
       if (sub[2]) {
         // a sub-view (e.g. /characters): has a textbox but NO create button, like a different screen
@@ -115,16 +117,16 @@ async function installFakeFlow(context: BrowserContext, store: FakeStore): Promi
       }
       return html(projectHtml(sub[1], store));
     }
-    if (path === "/fx/api/trpc/media.getMediaUrlRedirect") {
+    if (path.startsWith("/asb/")) {
       return route.fulfill({ contentType: "image/png", body: store.png });
     }
-    if (path === "/fx/api/__create") {
+    if (path === "/__api/create") {
       const id = url.searchParams.get("project") ?? "";
       const name = randomUUID();
       store.projects[id].media.unshift(name);
       return route.fulfill({ contentType: "text/plain", body: name });
     }
-    if (path === "/fx/api/__new") {
+    if (path === "/__api/new") {
       store.newProjectClicks += 1;
       return route.fulfill({ status: 204 });
     }

@@ -9,13 +9,20 @@ import {
   RateLimitedError
 } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
-import { downloadResult, mediaIdFromSrc, type DownloadQuality } from "./download.js";
+import { downloadResult, type DownloadQuality } from "./download.js";
+import { mediaIdForSrc, resultSrcs } from "./media.js";
 import type { GFlowJob } from "../jobs/schema.js";
 import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult } from "./types.js";
 import { flowLocators } from "./locators.js";
 import { dismissOpenLayers, pickOption, pickModel, confirmPicker, navigateToProject } from "./ui.js";
 
-export const FLOW_URL = "https://labs.google/fx/tools/flow";
+// Flow's canonical home. It used to live at labs.google/fx/tools/flow, which still redirects here.
+export const FLOW_URL = "https://flow.google.com";
+
+/** True for a tab that is on Flow, under either the current or the legacy host. */
+export function isFlowUrl(url: string): boolean {
+  return /^https:\/\/(flow\.google\.com|labs\.google\/fx\/tools\/flow)(?=[/?#]|$)/.test(url);
+}
 
 // Flow's aspect-ratio buttons render a Material icon ligature prefix; this maps the visible
 // ratio label to that ligature so we can target the right popover button.
@@ -95,6 +102,7 @@ export class FlowPage implements FlowAutomation {
     const artifacts = [];
     for (let index = 0; index < Math.min(input.job.outputs, newSrcs.length); index += 1) {
       const basename = artifactBasename(input.job.id, index + 1);
+      const mediaId = await mediaIdForSrc(this.page, newSrcs[index]);
       const { assetPath } = await downloadResult({
         page: this.page,
         context,
@@ -121,7 +129,7 @@ export class FlowPage implements FlowAutomation {
         flowUrl: this.page.url(),
         status: "downloaded"
       });
-      artifacts.push({ path: assetPath, metadataPath, mediaId: mediaIdFromSrc(newSrcs[index]), type: input.job.type });
+      artifacts.push({ path: assetPath, metadataPath, mediaId, type: input.job.type });
     }
 
     if (artifacts.length === 0) {
@@ -138,19 +146,8 @@ export class FlowPage implements FlowAutomation {
   // Result media currently on the page (authenticated media URLs, or data: in fixtures).
   // Video results render as <video> elements; image results as full (non-thumbnail) <img>.
   // Video posters/thumbnails carry mediaUrlType=...THUMBNAIL and must be excluded.
-  private async resultSrcs(type: "image" | "video"): Promise<string[]> {
-    if (type === "video") {
-      return this.page.$$eval("video", (vids) =>
-        vids
-          .map((v) => (v as HTMLVideoElement).currentSrc || (v as HTMLVideoElement).src)
-          .filter((src) => /media\.getMediaUrlRedirect/.test(src))
-      );
-    }
-    return this.page.$$eval("img", (imgs) =>
-      imgs
-        .map((img) => (img as HTMLImageElement).currentSrc || (img as HTMLImageElement).src)
-        .filter((src) => (/media\.getMediaUrlRedirect/.test(src) && !/mediaUrlType=/.test(src)) || src.startsWith("data:"))
-    );
+  private resultSrcs(type: "image" | "video"): Promise<string[]> {
+    return resultSrcs(this.page, type, { allowData: true });
   }
 
   // Enter a project so the prompt box exists. If the editor is already showing (real Flow

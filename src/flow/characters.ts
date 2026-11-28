@@ -5,6 +5,7 @@ import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
 import type { CharacterAutomation, CharacterResult, CharacterSummary, CreateCharacterInput } from "./types.js";
 import { addFromProject, navigateToProject, pickModel, projectSubUrl, uploadMedia } from "./ui.js";
 import { flowLocators } from "./locators.js";
+import { resultSrcs } from "./media.js";
 
 const PRESET_LABEL: Record<NonNullable<CreateCharacterInput["preset"]>, RegExp> = {
   familiar: /The Familiar/i,
@@ -143,10 +144,8 @@ export class CharacterPage implements CharacterAutomation {
     }
   }
 
-  private async characterThumbs(): Promise<string[]> {
-    return this.page.$$eval("img", (imgs) =>
-      imgs.map((i) => (i as HTMLImageElement).currentSrc || (i as HTMLImageElement).src).filter((s) => /getMediaUrlRedirect/.test(s))
-    );
+  private characterThumbs(): Promise<string[]> {
+    return resultSrcs(this.page);
   }
 
   private async waitForNewCharacter(before: Set<string>, timeoutMs: number): Promise<string | undefined> {

@@ -5,7 +5,8 @@ import { AgentPage } from "../flow/agent.js";
 import { CharacterPage } from "../flow/characters.js";
 import { EditPage, scrapeProjectMedia } from "../flow/edit.js";
 import { flowLocators } from "../flow/locators.js";
-import { FlowPage } from "../flow/page.js";
+import { readMediaRefs } from "../flow/media.js";
+import { FlowPage, isFlowUrl } from "../flow/page.js";
 import { ScenePage } from "../flow/scene.js";
 import type { AgentAutomation, CharacterAutomation, EditAutomation, FlowAutomation, ProjectMedia, SceneAutomation } from "../flow/types.js";
 import { navigateToProject, projectIdFromUrl, projectSubUrl } from "../flow/ui.js";
@@ -65,7 +66,6 @@ export interface RealBackendOptions {
   onSession?: (session: BrowserSession) => Promise<void> | void;
 }
 
-const MEDIA_SELECTOR = "img, video";
 const SCROLL_STEP_PAUSE_MS = 700;
 const SCROLL_MAX_STEPS = 40;
 const SCROLL_STABLE_ROUNDS = 3;
@@ -77,14 +77,7 @@ const SCROLL_STABLE_ROUNDS = 3;
  * scroll every overflow container we can find.
  */
 export async function scrollMediaToEnd(page: Page): Promise<boolean> {
-  const countMedia = (): Promise<number> =>
-    page.evaluate(
-      (sel) =>
-        [...document.querySelectorAll(sel)].filter((el) =>
-          /media\.getMediaUrlRedirect/.test((el as HTMLImageElement | HTMLVideoElement).currentSrc || (el as HTMLImageElement).src || "")
-        ).length,
-      MEDIA_SELECTOR
-    );
+  const countMedia = async (): Promise<number> => (await readMediaRefs(page)).length;
 
   let last = await countMedia();
   let stable = 0;
@@ -125,7 +118,7 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
       const opened = await openBrowserSession(options);
       await options.onSession?.(opened);
       const flow = new FlowPage(opened.page);
-      if (!opened.page.url().includes("labs.google")) {
+      if (!isFlowUrl(opened.page.url())) {
         await flow.open();
       } else {
         // The tab is already on Flow (possibly inside a project the user opened): keep it there.

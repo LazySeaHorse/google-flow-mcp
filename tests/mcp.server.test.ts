@@ -101,7 +101,7 @@ async function harness(options: { visualTools?: boolean; project?: string | unde
       return {
         jobId: job.id,
         artifacts: [{ path, metadataPath, mediaId, type: job.type }],
-        flowUrl: `https://labs.google/fx/tools/flow/project/${state.project}`
+        flowUrl: `https://flow.google.com/project/${state.project}`
       };
     }
   };

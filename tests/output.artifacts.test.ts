@@ -37,7 +37,7 @@ describe("artifact output", () => {
       requestedOutputs: 4,
       downloadedAt: "2026-06-02T00:00:00.000Z",
       source: "google-flow-browser",
-      flowUrl: "https://labs.google/fx/tools/flow",
+      flowUrl: "https://flow.google.com",
       status: "downloaded"
     });
 

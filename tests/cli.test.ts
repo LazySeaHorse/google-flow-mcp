@@ -9,7 +9,7 @@ describe("CLI", () => {
       runJob: vi.fn(async () => ({
         jobId: "cli-image",
         artifacts: [],
-        flowUrl: "https://labs.google/fx/tools/flow"
+        flowUrl: "https://flow.google.com"
       }))
     };
     const program = createProgram({ automation });
@@ -39,7 +39,7 @@ describe("CLI", () => {
       runJob: vi.fn(async (input) => ({
         jobId: input.job.id,
         artifacts: [],
-        flowUrl: "https://labs.google/fx/tools/flow"
+        flowUrl: "https://flow.google.com"
       }))
     };
     const program = createProgram({ automation });
@@ -89,7 +89,7 @@ describe("CLI", () => {
       runJob: vi.fn(async () => ({
         jobId: "headed-image",
         artifacts: [],
-        flowUrl: "https://labs.google/fx/tools/flow"
+        flowUrl: "https://flow.google.com"
       }))
     };
     const program = createProgram({ automation });
@@ -132,7 +132,7 @@ describe("CLI", () => {
       createCharacter: vi.fn(async () => ({
         name: "test-character",
         thumbnailPath: undefined,
-        flowUrl: "https://labs.google/fx/tools/flow/characters"
+        flowUrl: "https://flow.google.com/characters"
       })),
       listCharacters: vi.fn(async () => [])
     };
@@ -171,7 +171,7 @@ describe("CLI", () => {
     const toolAutomation: ToolAutomation = {
       createTool: vi.fn(async () => ({
         name: "remove bg",
-        flowUrl: "https://labs.google/fx/tools/flow/tools/123"
+        flowUrl: "https://flow.google.com/tools/123"
       })),
       listTools: vi.fn(async () => [{ name: "remove bg" }, { name: "style shift" }]),
       openTool: vi.fn(async () => undefined)
@@ -201,7 +201,7 @@ describe("CLI", () => {
     const toolAutomation: ToolAutomation = {
       createTool: vi.fn(async () => ({
         name: "remove bg",
-        flowUrl: "https://labs.google/fx/tools/flow/tools/123"
+        flowUrl: "https://flow.google.com/tools/123"
       })),
       listTools: vi.fn(async () => [{ name: "remove bg" }, { name: "style shift" }]),
       openTool: vi.fn(async () => undefined)
@@ -322,7 +322,7 @@ describe("CLI", () => {
         sceneId: "818777c1",
         totalDuration: "00:24:00",
         artifacts: [],
-        flowUrl: "https://labs.google/fx/tools/flow/project/p/scene/818777c1"
+        flowUrl: "https://flow.google.com/project/p/scene/818777c1"
       })),
       listScenes: vi.fn(async () => [])
     };
@@ -359,7 +359,7 @@ describe("CLI", () => {
         sceneId: "818777c1",
         totalDuration: "00:32:00",
         artifacts: [],
-        flowUrl: "https://labs.google/fx/tools/flow/project/p/scene/818777c1"
+        flowUrl: "https://flow.google.com/project/p/scene/818777c1"
       })),
       listScenes: vi.fn(async () => [])
     };
@@ -419,7 +419,7 @@ describe("CLI", () => {
         return {
           jobId: input.job.id,
           artifacts: [],
-          flowUrl: "https://labs.google/fx/tools/flow"
+          flowUrl: "https://flow.google.com"
         };
       })
     };

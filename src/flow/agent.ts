@@ -2,7 +2,8 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
-import { downloadResult, mediaIdFromSrc } from "./download.js";
+import { downloadResult } from "./download.js";
+import { lookupMedia, resultSrcs } from "./media.js";
 import { flowLocators } from "./locators.js";
 import type {
   AgentAutomation, AgentInstructionInput, AgentInstructionSummary,
@@ -103,7 +104,7 @@ export class AgentPage implements AgentAutomation {
     await box.pressSequentially(input.prompt, { delay: 8 });
 
     const before = new Set(await this.resultSrcs());
-    await this.page.locator("button").filter({ hasText: "Create" }).filter({ hasText: /arrow_forward/ }).first().click();
+    await locators.submitButton.first().click();
 
     const deadline = Date.now() + (input.timeout ?? 1800) * 1000;
     let newSrcs: string[] = [];
@@ -120,30 +121,19 @@ export class AgentPage implements AgentAutomation {
     const artifacts: FlowArtifact[] = [];
     for (let index = 0; index < newSrcs.length; index += 1) {
       const basename = artifactBasename(input.id, index + 1);
-      const type: "image" | "video" = /\.mp4|video/i.test(newSrcs[index]) ? "video" : "image";
+      const { id: mediaId, type } = await lookupMedia(this.page, newSrcs[index]);
       const { assetPath } = await downloadResult({ page: this.page, context, src: newSrcs[index], type, quality: "original", outDir: input.outDir, basename });
       const metadataPath = join(input.outDir, `${basename}.json`);
       await writeArtifactMetadata(metadataPath, {
         jobId: input.id, type, prompt: input.prompt, requestedOutputs: newSrcs.length, quality: "original",
         downloadedAt: new Date().toISOString(), source: "google-flow-browser", flowUrl: this.page.url(), status: "downloaded"
       });
-      artifacts.push({ path: assetPath, metadataPath, mediaId: mediaIdFromSrc(newSrcs[index]), type });
+      artifacts.push({ path: assetPath, metadataPath, mediaId, type });
     }
     return { jobId: input.id, artifacts, flowUrl: this.page.url() };
   }
 
-  private async resultSrcs(): Promise<string[]> {
-    return this.page.evaluate(() => {
-      const out: string[] = [];
-      for (const v of [...document.querySelectorAll("video")]) {
-        const s = (v as HTMLVideoElement).currentSrc || (v as HTMLVideoElement).src;
-        if (/media\.getMediaUrlRedirect/.test(s)) out.push(s);
-      }
-      for (const i of [...document.querySelectorAll("img")]) {
-        const s = (i as HTMLImageElement).currentSrc || (i as HTMLImageElement).src;
-        if ((/media\.getMediaUrlRedirect/.test(s) && !/mediaUrlType=/.test(s)) || s.startsWith("data:")) out.push(s);
-      }
-      return out;
-    });
+  private resultSrcs(): Promise<string[]> {
+    return resultSrcs(this.page, undefined, { allowData: true });
   }
 }

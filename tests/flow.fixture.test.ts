@@ -134,19 +134,19 @@ describe("FlowPage fixture", () => {
     try {
       const page = context.pages()[0] ?? (await context.newPage());
       const targetProjectId = "00000000-0000-4000-8000-000000000000";
-      await page.route("https://labs.google/fx/tools/flow", async (route) => {
+      await page.route("https://flow.google.com", async (route) => {
         await route.fulfill({
           contentType: "text/html",
-          body: `<a href="/fx/tools/flow/project/${targetProjectId}"><span>Target Project</span></a>`
+          body: `<a href="/project/${targetProjectId}"><span>Target Project</span></a>`
         });
       });
-      await page.route(`https://labs.google/fx/tools/flow/project/${targetProjectId}`, async (route) => {
+      await page.route(`https://flow.google.com/project/${targetProjectId}`, async (route) => {
         await route.fulfill({ contentType: "text/html", body: projectFixture("target") });
       });
-      await page.route("https://labs.google/fx/tools/flow/project/wrong", async (route) => {
+      await page.route("https://flow.google.com/project/wrong", async (route) => {
         await route.fulfill({ contentType: "text/html", body: projectFixture("wrong") });
       });
-      await page.goto("https://labs.google/fx/tools/flow/project/wrong");
+      await page.goto("https://flow.google.com/project/wrong");
 
       const flow = new FlowPage(page);
       const result = await flow.runJob({

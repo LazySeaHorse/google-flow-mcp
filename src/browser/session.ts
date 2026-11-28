@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { resolveProfileDir } from "../config/paths.js";
-import { FLOW_URL } from "../flow/page.js";
+import { FLOW_URL, isFlowUrl } from "../flow/page.js";
 
 const execFileAsync = promisify(execFile);
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -370,7 +370,7 @@ export async function launchLoginChrome(profile: string): Promise<string> {
 }
 
 function pickFlowPage(context: BrowserContext): Page | undefined {
-  return context.pages().find((page) => page.url().includes("labs.google"));
+  return context.pages().find((page) => isFlowUrl(page.url()));
 }
 
 // Bundled-Chromium path, kept for local fixtures/tests (`--browser chromium`). Real Google

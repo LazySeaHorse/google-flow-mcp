@@ -2,7 +2,8 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
-import { downloadResult, mediaIdFromSrc } from "./download.js";
+import { downloadResult } from "./download.js";
+import { lookupMedia, readMediaRefs, resultSrcs } from "./media.js";
 import { flowLocators } from "./locators.js";
 import type { EditAutomation, EditMediaInput, EditMediaResult, FlowArtifact, ProjectMedia } from "./types.js";
 import { addFromProject, projectSubUrl, resolveExistingProject, uploadMedia } from "./ui.js";
@@ -10,36 +11,17 @@ import { addFromProject, projectSubUrl, resolveExistingProject, uploadMedia } fr
 // Reads every Flow-hosted image/video currently rendered on the page (ids come from the media URL).
 // Exported so callers that control scrolling themselves (e.g. the MCP server) can reuse the exact scrape.
 export async function scrapeProjectMedia(page: Page): Promise<ProjectMedia[]> {
-  return page.evaluate(() => {
-    const results: Array<{ id: string; type: "image" | "video"; src: string; name?: string }> = [];
-    const seen = new Set<string>();
-
-    for (const img of [...document.querySelectorAll("img")] as HTMLImageElement[]) {
-      const src = img.currentSrc || img.src;
-      if (!/media\.getMediaUrlRedirect/.test(src) || /mediaUrlType=/.test(src)) continue;
-      const match = src.match(/[?&]name=([0-9a-f-]+)/i);
-      if (!match) continue;
-      const id = match[1];
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const alt = img.alt?.trim();
-      const name = alt && !/generated image|user profile/i.test(alt) ? alt : undefined;
-      results.push({ id, type: "image", src, name });
-    }
-
-    for (const vid of [...document.querySelectorAll("video")] as HTMLVideoElement[]) {
-      const src = vid.currentSrc || vid.src;
-      if (!/media\.getMediaUrlRedirect/.test(src)) continue;
-      const match = src.match(/[?&]name=([0-9a-f-]+)/i);
-      if (!match) continue;
-      const id = match[1];
-      if (seen.has(id)) continue;
-      seen.add(id);
-      results.push({ id, type: "video", src });
-    }
-
-    return results;
-  });
+  const results: ProjectMedia[] = [];
+  const seen = new Set<string>();
+  for (const ref of await readMediaRefs(page)) {
+    if (!ref.id || seen.has(ref.id)) continue;
+    seen.add(ref.id);
+    // Current Flow titles each tile (aria-label on the grid tile); older builds used a meaningful img alt.
+    const alt = ref.alt.trim();
+    const name = ref.label ?? (alt && !/generated image|user profile|^tile displaying/i.test(alt) ? alt : undefined);
+    results.push({ id: ref.id, type: ref.type, src: ref.src, name });
+  }
+  return results;
 }
 
 export class EditPage implements EditAutomation {
@@ -86,7 +68,7 @@ export class EditPage implements EditAutomation {
     const artifacts: FlowArtifact[] = [];
     for (let index = 0; index < newSrcs.length; index += 1) {
       const basename = artifactBasename(`edit-${input.mediaId.slice(0, 8)}`, index + 1);
-      const type: "image" | "video" = /\.mp4|video/i.test(newSrcs[index]) ? "video" : "image";
+      const { id: resultId, type } = await lookupMedia(this.page, newSrcs[index]);
       const { assetPath } = await downloadResult({
         page: this.page, context, src: newSrcs[index], type, quality: "original", outDir: input.outDir, basename
       });
@@ -97,7 +79,7 @@ export class EditPage implements EditAutomation {
         downloadedAt: new Date().toISOString(), source: "google-flow-browser",
         flowUrl: this.page.url(), status: "downloaded"
       });
-      artifacts.push({ path: assetPath, metadataPath, mediaId: mediaIdFromSrc(newSrcs[index]), type });
+      artifacts.push({ path: assetPath, metadataPath, mediaId: resultId, type });
     }
 
     if (artifacts.length === 0) {
@@ -108,17 +90,8 @@ export class EditPage implements EditAutomation {
   }
 
   private async findMediaById(mediaId: string): Promise<string | undefined> {
-    return this.page.evaluate((id) => {
-      for (const img of [...document.querySelectorAll("img")] as HTMLImageElement[]) {
-        const src = img.currentSrc || img.src;
-        if (src.includes(id)) return src;
-      }
-      for (const vid of [...document.querySelectorAll("video")] as HTMLVideoElement[]) {
-        const src = vid.currentSrc || vid.src;
-        if (src.includes(id)) return src;
-      }
-      return undefined;
-    }, mediaId);
+    const refs = await readMediaRefs(this.page);
+    return (refs.find((r) => r.id === mediaId) ?? refs.find((r) => r.src.includes(mediaId)))?.src;
   }
 
   private async openMediaForEdit(src: string): Promise<void> {
@@ -139,19 +112,8 @@ export class EditPage implements EditAutomation {
     await this.page.waitForTimeout(500);
   }
 
-  private async resultSrcs(): Promise<string[]> {
-    return this.page.evaluate(() => {
-      const out: string[] = [];
-      for (const v of [...document.querySelectorAll("video")] as HTMLVideoElement[]) {
-        const s = v.currentSrc || v.src;
-        if (/media\.getMediaUrlRedirect/.test(s)) out.push(s);
-      }
-      for (const i of [...document.querySelectorAll("img")] as HTMLImageElement[]) {
-        const s = i.currentSrc || i.src;
-        if (/media\.getMediaUrlRedirect/.test(s) && !/mediaUrlType=/.test(s)) out.push(s);
-      }
-      return out;
-    });
+  private resultSrcs(): Promise<string[]> {
+    return resultSrcs(this.page);
   }
 
   private async waitForResults(
