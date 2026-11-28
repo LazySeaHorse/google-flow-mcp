@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import type { BrowserContext, Download, Locator, Page } from "playwright";
-import { GenerationFailedError, ManualActionRequiredError } from "../errors.js";
+import { GenerationFailedError } from "../errors.js";
 
 export type DownloadQuality = "original" | "2k" | "4k";
 
@@ -36,7 +36,11 @@ export interface DownloadInput {
 
 export interface DownloadOutput {
   assetPath: string;
+  /** The tier actually saved; lower than requested when a higher one needs a plan upgrade. */
+  quality: DownloadQuality;
 }
+
+const QUALITY_LADDER: DownloadQuality[] = ["4k", "2k", "original"];
 
 // Download a generated result at the requested quality. Prefer Flow's viewer Download
 // menu (full native asset / upscales); fall back to fetching the inline src so the
@@ -95,35 +99,29 @@ async function downloadViaMenu(input: DownloadInput): Promise<DownloadOutput | u
       page.waitForEvent("download", { timeout: 180000 }),
       btn.click()
     ]);
-    return saveDownload(input, download);
+    return { ...(await saveDownload(input, download)), quality: "original" };
   }
 
   // Tier menu (e.g. image): open it and pick the requested quality.
   await btn.click().catch(() => undefined);
   await page.waitForTimeout(500);
 
-  const pattern = qualityMenuPattern(input.quality);
-  const marked = await page.evaluate(
-    ({ source, flags }) => {
-      const re = new RegExp(source, flags);
-      const items = [...document.querySelectorAll("[role=menuitem],[role=menuitemradio],[role=option],[data-radix-collection-item]")];
-      const el = items.find((e) => re.test((e.textContent || "").trim()));
-      if (!el) return "none";
-      if (/upgrade/i.test(el.textContent || "")) return "gated";
-      el.setAttribute("data-gflow-dl", "1");
-      return "ok";
-    },
-    { source: pattern.source, flags: pattern.flags }
-  );
-  if (marked === "gated") {
-    throw new ManualActionRequiredError(
-      "That download tier requires a Flow plan upgrade. Use --upscale 2k or omit --upscale."
-    );
+  // Walk down from the requested tier: a tier behind a plan upgrade is greyed out in the menu, and failing after
+  // the image was already generated would waste it. Save the best tier the plan allows and say so.
+  let chosen: DownloadQuality | undefined;
+  for (const quality of QUALITY_LADDER.slice(QUALITY_LADDER.indexOf(input.quality))) {
+    const marked = await markMenuItem(page, quality);
+    if (marked === "ok") {
+      chosen = quality;
+      break;
+    }
+    if (marked === "none") break; // the menu has no such tier at all: use the plain fallback below
   }
-  if (marked !== "ok") {
+  if (!chosen) {
     await page.keyboard.press("Escape").catch(() => undefined);
     return undefined;
   }
+  input = { ...input, quality: chosen };
   const [download] = await Promise.all([
     page.waitForEvent("download", { timeout: 180000 }),
     page.locator('[data-gflow-dl="1"]').first().click()
@@ -131,11 +129,35 @@ async function downloadViaMenu(input: DownloadInput): Promise<DownloadOutput | u
   return saveDownload(input, download);
 }
 
+/**
+ * Mark the menu item for `quality` with data-gflow-dl so it can be clicked. "gated" means it exists but cannot be
+ * used: the item is disabled (live: the 4K row is `disabled` and sits beside an "Upgrade" button, which is a sibling of
+ * the item, not inside it) or says "upgrade" itself. "none": absent.
+ */
+export async function markMenuItem(page: Page, quality: DownloadQuality): Promise<"ok" | "gated" | "none"> {
+  const pattern = qualityMenuPattern(quality);
+  return page.evaluate(
+    ({ source, flags }) => {
+      const re = new RegExp(source, flags);
+      document.querySelectorAll("[data-gflow-dl]").forEach((e) => e.removeAttribute("data-gflow-dl"));
+      const items = [...document.querySelectorAll("[role=menuitem],[role=menuitemradio],[role=option],[data-radix-collection-item]")];
+      const el = items.find((e) => re.test((e.textContent || "").trim()));
+      if (!el) return "none" as const;
+      const disabled = (el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true" || el.classList.contains("mat-mdc-menu-item-disabled");
+      const upgrade = /upgrade/i.test(el.textContent || "");
+      if (disabled || upgrade) return "gated" as const;
+      el.setAttribute("data-gflow-dl", "1");
+      return "ok" as const;
+    },
+    { source: pattern.source, flags: pattern.flags }
+  );
+}
+
 async function saveDownload(input: DownloadInput, download: Download): Promise<DownloadOutput> {
   const ext = extname(download.suggestedFilename()) || (input.type === "video" ? ".mp4" : ".png");
   const assetPath = join(input.outDir, `${input.basename}${ext}`);
   await download.saveAs(assetPath);
-  return { assetPath };
+  return { assetPath, quality: input.quality };
 }
 
 async function fallbackFetch(input: DownloadInput): Promise<DownloadOutput> {
@@ -148,7 +170,7 @@ async function fallbackFetch(input: DownloadInput): Promise<DownloadOutput> {
     const assetPath = join(outDir, `${basename}${extensionFor(type, meta.split(";")[0])}`);
     await mkdir(dirname(assetPath), { recursive: true });
     await writeFile(assetPath, bytes);
-    return { assetPath };
+    return { assetPath, quality: "original" };
   }
   const response = await context.request.get(src);
   if (!response.ok()) throw new GenerationFailedError(`Failed to download a result (HTTP ${response.status()}).`);
@@ -156,5 +178,5 @@ async function fallbackFetch(input: DownloadInput): Promise<DownloadOutput> {
   const assetPath = join(outDir, `${basename}${extensionFor(type, contentType)}`);
   await mkdir(dirname(assetPath), { recursive: true });
   await writeFile(assetPath, Buffer.from(await response.body()));
-  return { assetPath };
+  return { assetPath, quality: "original" };
 }

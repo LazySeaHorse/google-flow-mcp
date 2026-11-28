@@ -43,8 +43,12 @@ export interface PopoverSettings {
   ratio?: string;
   outputs?: number;
   model?: string;
-  /** Video only: the clip length shown on the settings pill ("Video · 720p · 8s"). Not selectable in current Flow. */
+  /** Video only: the clip length shown on the settings pill ("Video · 720p · 8s"). */
   duration?: number;
+  /** Models with a "Thinking level" row (Nano Banana 2.1 on a paid plan). */
+  thinking?: "low" | "medium" | "high";
+  /** Video only, e.g. "720p". */
+  resolution?: string;
 }
 
 // Read the current generation settings back out of the OPEN settings popover. Flow's controls are
@@ -62,7 +66,7 @@ export async function readPopoverSettings(page: Page): Promise<PopoverSettings> 
     const texts = [...document.querySelectorAll("[role=radio]")]
       .filter((e) => visible(e) && on(e))
       .map((e) => ((e as HTMLElement).innerText || e.textContent || "").replace(/\s+/g, " ").trim());
-    const out: { mode?: "image" | "video"; ratio?: string; outputs?: number; model?: string; duration?: number } = {};
+    const out: { mode?: "image" | "video"; ratio?: string; outputs?: number; model?: string; duration?: number; thinking?: "low" | "medium" | "high"; resolution?: string } = {};
     for (const t of texts) {
       if (/\bVideo$/i.test(t)) out.mode = "video";
       else if (/\bImage$/i.test(t)) out.mode = "image";
@@ -70,6 +74,10 @@ export async function readPopoverSettings(page: Page): Promise<PopoverSettings> 
       if (ratio) out.ratio = ratio[1];
       const n = t.match(/^(?:x(\d)|(\d)x)$/);
       if (n) out.outputs = Number(n[1] ?? n[2]);
+      const level = t.match(/^(Low|Medium|High)$/i);
+      if (level) out.thinking = level[1].toLowerCase() as "low" | "medium" | "high";
+      const res = t.match(/^(\d{3,4}p)\b/);
+      if (res) out.resolution = res[1];
     }
     const pill = document.querySelector('button[aria-label="Settings trigger"]') as HTMLElement | null;
     const secs = (pill?.innerText || "").match(/\b(\d+)s\b/);
@@ -173,11 +181,46 @@ async function modelTriggerShows(page: Page, chosen: string): Promise<boolean> {
   }, target);
 }
 
+// Set the video length on paid plans, where it is a slider. Drives it with the keyboard like a person would:
+// Home goes to the minimum, then one ArrowRight per second. Returns false when there is no slider (older or free
+// UI, where the length is fixed); throws when the length cannot be reached.
+export async function setVideoLength(page: Page, seconds: number): Promise<boolean> {
+  const slider = page.locator('input[aria-label="Length"]').first();
+  if ((await slider.count()) === 0) return false;
+  const readSeconds = (): Promise<number | undefined> =>
+    page.evaluate(() => {
+      const hit = [...document.querySelectorAll(".cdk-overlay-container *")]
+        .filter((e) => e.children.length === 0)
+        .map((e) => (e.textContent ?? "").match(/^\s*(\d+)\s*Sec/i))
+        .find(Boolean);
+      return hit ? Number(hit[1]) : undefined;
+    });
+  await slider.focus();
+  await page.keyboard.press("Home");
+  await page.waitForTimeout(200);
+  const min = await readSeconds();
+  if (min === undefined) throw new UiContractError("Could not read the video length from the settings popover.");
+  if (seconds < min) throw new UiContractError(`Video length ${seconds}s is below the minimum of ${min}s.`);
+  for (let i = 0; i < seconds - min; i += 1) await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(300);
+  const now = await readSeconds();
+  if (now !== seconds) {
+    throw new UiContractError(`Video length ${seconds}s is not available (the slider stops at ${now ?? "?"}s; it starts at ${min}s).`);
+  }
+  return true;
+}
+
 export interface SettingsInfo extends PopoverSettings {
   models: string[];
   ratios: string[];
-  /** Video only, e.g. ["4s","6s","8s"]. */
+  /** Video only, e.g. ["4s","6s","8s"] when the length is a set of buttons. */
   durations: string[];
+  /** Video only: the length slider's range in seconds (paid plans), e.g. 3 to 15. */
+  lengthRange?: { min: number; max: number };
+  /** ["low","medium","high"] when the current model has a thinking level. */
+  thinkingLevels: string[];
+  /** Video only, e.g. ["360p","720p"]. */
+  resolutions: string[];
   /** Flow's own cost line, e.g. "0 credits". */
   cost?: string;
 }
@@ -201,9 +244,25 @@ export async function describeSettings(page: Page, settingsButton: Locator, mode
       .filter(visible)
       .map((e) => ((e as HTMLElement).innerText || e.textContent || "").replace(/\s+/g, " ").trim());
     const body = [...document.querySelectorAll(".cdk-overlay-container")].map((e) => (e as HTMLElement).innerText || "").join(" ");
+    // The Length slider (paid plans): its value counts from the minimum, and a label next to it reads "8 Sec".
+    let lengthRange: { min: number; max: number } | undefined;
+    const slider = document.querySelector('input[aria-label="Length"]') as HTMLInputElement | null;
+    if (slider) {
+      const label = [...document.querySelectorAll(".cdk-overlay-container *")]
+        .filter((e) => e.children.length === 0)
+        .map((e) => (e.textContent ?? "").match(/^\s*(\d+)\s*Sec/i))
+        .find(Boolean);
+      if (label) {
+        const offset = Number(label[1]) - Number(slider.value);
+        lengthRange = { min: offset + Number(slider.min), max: offset + Number(slider.max) };
+      }
+    }
     return {
       ratios: radios.map((t) => t.match(/(\d+:\d+)$/)?.[1]).filter((t): t is string => Boolean(t)),
       durations: radios.filter((t) => /^\d+s$/.test(t)),
+      lengthRange,
+      thinkingLevels: radios.filter((t) => /^(Low|Medium|High)$/i.test(t)).map((t) => t.toLowerCase()),
+      resolutions: radios.map((t) => t.match(/^(\d{3,4}p)\b/)?.[1]).filter((t): t is string => Boolean(t)),
       cost: body.match(/will use\s+([\d.,]+\s+credits?)/i)?.[1]
     };
   });
@@ -258,8 +317,34 @@ export async function dismissOpenLayers(page: Page): Promise<boolean> {
 }
 
 export const FLOW_BASE = "https://flow.google.com";
+
+// Flow serves each signed-in Google account under its own prefix: account 0 is "https://flow.google.com/...",
+// account 1 is "https://flow.google.com/u/1/...". A project only exists under the account that owns it (the
+// other prefix says "Project not found"), so every URL the tool builds must carry the right prefix. One
+// "active account" is kept here and applied by flowBase()/projectSubUrl().
+let activeAccount = 0;
+
+export function setFlowAccount(index: number): void {
+  activeAccount = Number.isInteger(index) && index > 0 ? index : 0;
+}
+
+export const getFlowAccount = (): number => activeAccount;
+
+/** Flow's base URL for the active account. */
+export const flowBase = (): string => (activeAccount > 0 ? `${FLOW_BASE}/u/${activeAccount}` : FLOW_BASE);
+
+/** Account index encoded in a Flow URL (0 when there is no /u/N prefix). */
+export function accountFromUrl(url: string): number {
+  const m = url.match(/^https:\/\/flow\.google\.com\/u\/(\d+)(?=[/?#]|$)/);
+  return m ? Number(m[1]) : 0;
+}
 // "character" is the new-character editor (the old "characters" path is a 404 in current Flow).
 export type ProjectSub = "" | "character" | "characters" | "tools" | "create-tool";
+
+/** Card links on the dashboard are root-relative ("/project/<id>"); keep the active account's prefix. */
+function withAccountPrefix(href: string): string {
+  return activeAccount > 0 && href.startsWith("/") && !href.startsWith("/u/") ? `/u/${activeAccount}${href}` : href;
+}
 
 export function projectIdFromUrl(url: string): string | undefined {
   const m = url.match(/\/project\/([0-9a-f-]+)/i);
@@ -267,7 +352,7 @@ export function projectIdFromUrl(url: string): string | undefined {
 }
 
 export function projectSubUrl(projectId: string, sub: ProjectSub): string {
-  return `${FLOW_BASE}/project/${projectId}${sub ? `/${sub}` : ""}`;
+  return `${flowBase()}/project/${projectId}${sub ? `/${sub}` : ""}`;
 }
 
 // Ensure the page is inside a project and return its id. When `projectName` is given,
@@ -281,7 +366,7 @@ export async function navigateToProject(page: Page, projectName?: string): Promi
     // The dashboard renders each project as a thumbnail <a href="…/project/<id>"> with the
     // name/timestamp in a sibling label (projects are named by timestamp unless renamed),
     // so match the card whose surrounding label contains the name and open it by href.
-    await page.goto(FLOW_BASE, { waitUntil: "domcontentloaded" });
+    await page.goto(flowBase(), { waitUntil: "domcontentloaded" });
     await page.locator('a[href*="/project/"]').first().waitFor({ state: "visible", timeout: 15000 }).catch(() => undefined);
     const href = await page.evaluate((name) => {
       const linkSel = 'a[href*="/project/"]';
@@ -297,7 +382,7 @@ export async function navigateToProject(page: Page, projectName?: string): Promi
       return null;
     }, projectName);
     if (!href) throw new Error(`Could not find a Flow project matching "${projectName}".`);
-    await page.goto(new URL(href, FLOW_BASE).toString(), { waitUntil: "domcontentloaded" });
+    await page.goto(new URL(withAccountPrefix(href), FLOW_BASE).toString(), { waitUntil: "domcontentloaded" });
     await page.waitForURL(/\/project\/[0-9a-f-]+/i, { timeout: 20000 }).catch(() => undefined);
     const opened = projectIdFromUrl(page.url());
     if (!opened) throw new Error(`Could not open project "${projectName}".`);
@@ -324,7 +409,7 @@ export async function resolveExistingProject(page: Page, projectName?: string): 
   const current = projectIdFromUrl(page.url());
   if (current) return current;
 
-  await page.goto(FLOW_BASE, { waitUntil: "domcontentloaded" });
+  await page.goto(flowBase(), { waitUntil: "domcontentloaded" });
   const firstCard = page.locator('a[href*="/project/"]').first();
   await firstCard.waitFor({ state: "visible", timeout: 15000 }).catch(() => undefined);
   const href = await firstCard.getAttribute("href").catch(() => null);

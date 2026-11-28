@@ -15,7 +15,7 @@ import type { GFlowJob } from "../jobs/schema.js";
 import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult, UploadedFile } from "./types.js";
 import { flowLocators } from "./locators.js";
 import { UiContractError } from "../errors.js";
-import { assetToken, dismissOpenLayers, pickAssetByName, pickAssetBySrc, uploadViaPicker, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
+import { assetToken, dismissOpenLayers, pickAssetByName, pickAssetBySrc, setVideoLength, uploadViaPicker, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
 
 // Flow's canonical home. It used to live at labs.google/fx/tools/flow, which still redirects here.
 export const FLOW_URL = "https://flow.google.com";
@@ -111,10 +111,11 @@ export class FlowPage implements FlowAutomation {
     const context = this.page.context();
     const quality: DownloadQuality = input.job.upscale ?? "original";
     const artifacts = [];
+    const notes: string[] = [];
     for (let index = 0; index < Math.min(input.job.outputs, newSrcs.length); index += 1) {
       const basename = artifactBasename(input.job.id, index + 1);
       const mediaId = await mediaIdForSrc(this.page, newSrcs[index]);
-      const { assetPath } = await downloadResult({
+      const { assetPath, quality: savedQuality } = await downloadResult({
         page: this.page,
         context,
         src: newSrcs[index],
@@ -123,6 +124,9 @@ export class FlowPage implements FlowAutomation {
         outDir: input.outDir,
         basename
       });
+      if (savedQuality !== quality && !notes.some((n) => n.startsWith(quality))) {
+        notes.push(`${quality} is not available on this plan; saved ${savedQuality === "original" ? "1k" : savedQuality} instead`);
+      }
       const metadataPath = join(input.outDir, `${basename}.json`);
       await writeArtifactMetadata(metadataPath, {
         jobId: input.job.id,
@@ -133,7 +137,7 @@ export class FlowPage implements FlowAutomation {
         ratio: input.job.ratio,
         duration: input.job.type === "video" ? input.job.duration : undefined,
         requestedOutputs: input.job.outputs,
-        quality,
+        quality: savedQuality,
         characters: input.job.character?.length ? input.job.character : undefined,
         downloadedAt: new Date().toISOString(),
         source: "google-flow-browser",
@@ -150,7 +154,8 @@ export class FlowPage implements FlowAutomation {
     return {
       jobId: input.job.id,
       artifacts,
-      flowUrl: this.page.url()
+      flowUrl: this.page.url(),
+      notes: notes.length > 0 ? notes : undefined
     };
   }
 
@@ -195,9 +200,7 @@ export class FlowPage implements FlowAutomation {
     }
 
     if (job.ratio && RATIO_ICON[job.ratio]) await pickOption(this.page, new RegExp(`^${RATIO_ICON[job.ratio]}`));
-    if (job.type === "video" && job.duration) await pickOption(this.page, new RegExp(`^${job.duration}s$`));
-    const outputsPattern = new RegExp(`^(x${job.outputs}|${job.outputs}x)$`);
-    await pickOption(this.page, outputsPattern);
+    // The model decides which rows exist below it (thinking level, resolution, length slider), so choose it first.
     if (job.model) {
       // pickModel's retry dismisses every layer, including this popover — hand it a way back in.
       await pickModel(this.page, job.model, async () => {
@@ -205,12 +208,28 @@ export class FlowPage implements FlowAutomation {
         await this.page.waitForTimeout(700);
       });
     }
+    await this.applyModelRows(job);
+    const outputsPattern = new RegExp(`^(x${job.outputs}|${job.outputs}x)$`);
+    await pickOption(this.page, outputsPattern);
 
     await this.verifySettings(job, outputsPattern);
 
     // The model dropdown and the settings popover are separate layers; a single Escape can
     // leave one of them open over the prompt box, so close them all.
     await dismissOpenLayers(this.page);
+  }
+
+  // Rows whose presence depends on the chosen model/plan: thinking level (image), resolution and length (video).
+  private async applyModelRows(job: GFlowJob): Promise<void> {
+    if (job.type === "image") {
+      if (job.thinking) await pickOption(this.page, new RegExp(`^${job.thinking}$`, "i"));
+      return;
+    }
+    if (job.resolution) await pickOption(this.page, new RegExp(`^${job.resolution}\\b`));
+    if (job.duration && !(await setVideoLength(this.page, job.duration))) {
+      // No slider: older/free UI where the length is a row of buttons (or fixed; verifySettings reports that).
+      await pickOption(this.page, new RegExp(`^${job.duration}s$`));
+    }
   }
 
   // The picks above never throw (a missed label just returns false), so read the popover back
@@ -224,7 +243,13 @@ export class FlowPage implements FlowAutomation {
       if (job.ratio && got.ratio && got.ratio !== job.ratio) bad.push(`ratio ${job.ratio} (Flow has ${got.ratio})`);
       if (got.outputs !== undefined && got.outputs !== job.outputs) bad.push(`outputs x${job.outputs} (Flow has x${got.outputs})`);
       if (job.type === "video" && job.duration && got.duration !== undefined && got.duration !== job.duration) {
-        bad.push(`duration ${job.duration}s (Flow offers no choice here; it uses ${got.duration}s)`);
+        bad.push(`duration ${job.duration}s (Flow has ${got.duration}s)`);
+      }
+      if (job.type === "image" && job.thinking && got.thinking !== job.thinking) {
+        bad.push(got.thinking ? `thinking ${job.thinking} (Flow has ${got.thinking})` : `thinking ${job.thinking} (this model or plan has no thinking levels)`);
+      }
+      if (job.type === "video" && job.resolution && got.resolution !== undefined && got.resolution !== job.resolution) {
+        bad.push(`resolution ${job.resolution} (Flow has ${got.resolution})`);
       }
       return bad;
     };
@@ -233,7 +258,7 @@ export class FlowPage implements FlowAutomation {
       await pickOption(this.page, wantMode === "video" ? /Video$/ : /Image$/);
       if (job.ratio && RATIO_ICON[job.ratio]) await pickOption(this.page, new RegExp(`^${RATIO_ICON[job.ratio]}`));
       await pickOption(this.page, outputsPattern);
-      if (job.type === "video" && job.duration) await pickOption(this.page, new RegExp(`^${job.duration}s$`));
+      await this.applyModelRows(job);
       bad = await check();
     }
     if (bad.length > 0) {

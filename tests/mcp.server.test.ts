@@ -183,7 +183,9 @@ async function harness(options: { visualTools?: boolean; project?: string | unde
       models: mode === "image" ? ["Nano Banana Pro", "Nano Banana 2 Lite", "Nano Banana 2.1"] : ["Veo 3.1 - Fast", "Veo 3.1 - Quality"],
       ratios: mode === "image" ? ["16:9", "4:3", "1:1", "3:4", "9:16"] : ["16:9", "9:16"],
       duration: mode === "video" ? 8 : undefined,
-      durations: []
+      durations: [],
+      thinkingLevels: [],
+      resolutions: []
     }),
     screenshot: async () => sharp({ create: { width: 1280, height: 800, channels: 3, background: "#336699" } }).png().toBuffer(),
     close: async () => undefined

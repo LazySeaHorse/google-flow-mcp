@@ -12,6 +12,8 @@ export interface FlowJobResult {
   jobId: string;
   artifacts: FlowArtifact[];
   flowUrl: string;
+  /** Things the caller should know, e.g. a download tier that was not available on the plan. */
+  notes?: string[];
 }
 
 export interface FlowAutomationRunInput {

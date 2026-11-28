@@ -13,7 +13,9 @@ const baseJobSchema = z.object({
   /** Media ids (UUIDs) of existing project media to attach as reference ingredients. */
   ingredients: z.array(z.string().min(1)).default([]),
   character: z.array(z.string().min(1)).default([]),
-  upscale: z.enum(["2k", "4k"]).optional()
+  upscale: z.enum(["2k", "4k"]).optional(),
+  /** Image models with a thinking level (Nano Banana 2.1 on a paid plan). */
+  thinking: z.enum(["low", "medium", "high"]).optional()
 });
 
 export const imageJobSchema = baseJobSchema.extend({
@@ -23,6 +25,8 @@ export const imageJobSchema = baseJobSchema.extend({
 export const videoJobSchema = baseJobSchema.extend({
   type: z.literal("video"),
   duration: z.number().int().min(1).max(30).optional(),
+  /** e.g. "720p" (paid plans offer a choice). */
+  resolution: z.string().regex(/^\d{3,4}p$/).optional(),
   startFrame: z.string().min(1).optional(),
   endFrame: z.string().min(1).optional()
 });

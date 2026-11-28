@@ -263,6 +263,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         model: z.string().optional().describe("Loose name; see settings() for the choices"),
         ratio: ratio.optional(),
         outputs: z.number().int().min(1).max(4).optional(),
+        thinking: z.enum(["low", "medium", "high"]).optional().describe("Thinking level, for models that have one (paid plans)"),
         characters: z.array(z.string()).optional().describe("Saved character names to reference"),
         refs: z.array(z.string()).max(10).optional().describe("Reference images: aliases of project images, or local file paths (uploaded first)"),
         upscale: z.enum(["2k", "4k"]).optional(),
@@ -293,6 +294,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
             model,
             ratio: ratioChoice,
             outputs: args.outputs ?? d.outputs ?? 1,
+            thinking: args.thinking ?? d.thinking,
             character: args.characters ?? [],
             ingredients,
             upscale: args.upscale
@@ -308,7 +310,8 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
               runnable = { ...job, ingredients: [...job.ingredients, ...uploaded.map((u) => u.mediaId)] };
             }
             const result = await flow.runJob({ job: runnable, outDir: outDirFor(pid) });
-            return finalize(pid, result.artifacts, { prompt, model, ratio: ratioChoice, type: "image" });
+            const out = await finalize(pid, result.artifacts, { prompt, model, ratio: ratioChoice, type: "image" });
+            return result.notes?.length ? { ...out, note: result.notes.join("; ") } : out;
           });
         });
         return text(queuedMessage(records));
@@ -325,7 +328,8 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         prompt: z.string().min(1),
         model: z.string().optional().describe("Loose name; see settings(set=\"video\") for the choices"),
         ratio: z.enum(["16:9", "9:16"]).optional(),
-        duration: z.number().int().min(1).max(30).optional().describe("Seconds; only if the model offers a choice (settings shows the fixed length)"),
+        duration: z.number().int().min(1).max(30).optional().describe("Seconds, within the range settings shows (paid plans: 3-15; free: fixed)"),
+        resolution: z.string().regex(/^\d{3,4}p$/).optional().describe("e.g. 720p; see settings"),
         outputs: z.number().int().min(1).max(4).optional(),
         start_frame: z.string().optional(),
         end_frame: z.string().optional(),
@@ -343,6 +347,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         const model = args.model ?? d.model;
         const ratioChoice = args.ratio ?? d.ratio;
         const durationChoice = args.duration ?? d.duration;
+        const resolutionChoice = args.resolution ?? d.resolution;
         const job = parseVideoJob({
           type: "video",
           id: tmpJobId(),
@@ -350,6 +355,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           model,
           ratio: ratioChoice,
           duration: durationChoice,
+          resolution: resolutionChoice,
           outputs: args.outputs ?? d.outputs ?? 1,
           startFrame: args.start_frame ? resolveFile(projectId, args.start_frame) : undefined,
           endFrame: args.end_frame ? resolveFile(projectId, args.end_frame) : undefined,
@@ -360,13 +366,14 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           const pid = await backend.ensureProject({ root: true });
           const { flow } = await backend.automations();
           const result = await flow.runJob({ job, outDir: outDirFor(pid) });
-          return finalize(pid, result.artifacts, {
+          const out = await finalize(pid, result.artifacts, {
             prompt: args.prompt,
             model,
             ratio: ratioChoice,
             duration: durationChoice,
             type: "video"
           });
+          return result.notes?.length ? { ...out, note: result.notes.join("; ") } : out;
         });
         return text(queuedMessage(record));
       })
@@ -627,8 +634,8 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     {
       title: "Active project",
       description:
-        "Show the active Flow project, or switch with set (a project id or part of its name). Media aliases are per project.",
-      inputSchema: { set: z.string().optional() },
+        "Show the active Flow project, or switch with set (a project id or part of its name). Media aliases are per project. A project id is found in whichever signed-in Google account owns it; account (0, 1, ...) limits the search to one.",
+      inputSchema: { set: z.string().optional(), account: z.number().int().min(0).max(9).optional() },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
     },
     (args) =>
@@ -637,7 +644,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           if (queue.busy) {
             return failure(new GFlowError("QUEUE_BUSY", "Jobs are running or queued; switching projects now would disrupt them."));
           }
-          const id = await queue.exclusive(() => backend.setProject(args.set as string));
+          const id = await queue.exclusive(() => backend.setProject(args.set as string, { account: args.account }));
           return text(`project ${shortId(id)} (${id})`);
         }
         const id = await backend.activeProjectId();

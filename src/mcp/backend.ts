@@ -8,7 +8,7 @@ import { flowLocators } from "../flow/locators.js";
 import { FlowPage, isFlowUrl } from "../flow/page.js";
 import { ScenePage } from "../flow/scene.js";
 import type { AgentAutomation, CharacterAutomation, EditAutomation, FlowAutomation, ProjectMedia, SceneAutomation } from "../flow/types.js";
-import { describeSettings, navigateToProject, projectIdFromUrl, projectSubUrl, type SettingsInfo } from "../flow/ui.js";
+import { accountFromUrl, describeSettings, getFlowAccount, navigateToProject, projectIdFromUrl, projectSubUrl, setFlowAccount, type SettingsInfo } from "../flow/ui.js";
 import { isUuid } from "./registry.js";
 
 export class ProjectRequiredError extends GFlowError {
@@ -36,8 +36,11 @@ export interface FlowBackend {
   automations(): Promise<Automations>;
   /** Pinned project id, else the project the tab is currently on. May start the browser; never navigates. */
   activeProjectId(): Promise<string | undefined>;
-  /** Pin a project by id or (partial) name and navigate there. Never creates a project. */
-  setProject(idOrName: string): Promise<string>;
+  /**
+   * Pin a project by id or (partial) name and navigate there. Never creates a project. A project id is looked up in
+   * each signed-in Google account in turn (or only `opts.account` when given); the account that has it is remembered.
+   */
+  setProject(idOrName: string, opts?: { account?: number }): Promise<string>;
   /**
    * Make sure the tab is on the active project (by URL, never by name) and return its id.
    * `root` also leaves any sub-view (characters, scene editor...) so the prompt box is available.
@@ -134,6 +137,8 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
   let session: BrowserSession | undefined;
   let starting: Promise<{ session: BrowserSession; automations: Automations }> | undefined;
   let pinned: string | undefined;
+  /** Which signed-in Google account (the /u/N prefix) owns each project we have opened. */
+  const accounts = new Map<string, number>();
 
   async function start(): Promise<{ session: BrowserSession; automations: Automations }> {
     // A closed tab/window invalidates the session; reconnect transparently.
@@ -176,10 +181,48 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
 
   const pageOf = async (): Promise<Page> => (await start()).session.page;
 
+  /** Make every URL built from here on use the account that owns `projectId`. */
+  function useAccountFor(projectId: string, page: Page): void {
+    const fromTab = projectIdFromUrl(page.url()) === projectId ? accountFromUrl(page.url()) : undefined;
+    const account = accounts.get(projectId) ?? fromTab ?? 0;
+    accounts.set(projectId, account);
+    setFlowAccount(account);
+  }
+
+  const MAX_ACCOUNTS = 4;
+
+  /** Open a project by id, trying the accounts in turn until the one that owns it shows the prompt box. */
+  async function openProjectById(page: Page, id: string, hint?: number): Promise<void> {
+    const known = accounts.get(id);
+    const order = hint !== undefined ? [hint] : [known, 0, ...Array.from({ length: MAX_ACCOUNTS - 1 }, (_, i) => i + 1)];
+    const candidates = order.filter((v, i, all): v is number => v !== undefined && all.indexOf(v) === i);
+    const locators = flowLocators(page);
+    for (const account of candidates) {
+      setFlowAccount(account);
+      await page.goto(projectSubUrl(id, ""), { waitUntil: "domcontentloaded" });
+      // Another account's project shows "Project not found" instead of the editor, so this decides quickly.
+      const outcome = await Promise.race([
+        locators.promptBox.first().waitFor({ state: "visible", timeout: 15000 }).then(() => "found" as const),
+        page.getByText(/project not found/i).first().waitFor({ state: "visible", timeout: 15000 }).then(() => "missing" as const)
+      ]).catch(() => "timeout" as const);
+      if (outcome === "found" && projectIdFromUrl(page.url()) === id) {
+        accounts.set(id, account);
+        return;
+      }
+    }
+    setFlowAccount(accounts.get(pinned ?? "") ?? 0);
+    throw new Error(
+      hint !== undefined
+        ? `Project ${id} was not found in Google account ${hint}.`
+        : `Project ${id} was not found in any signed-in Google account (tried accounts 0 to ${MAX_ACCOUNTS - 1}).`
+    );
+  }
+
   async function ensureProject(opts?: { root?: boolean }): Promise<string> {
     const page = await pageOf();
     const target = pinned ?? projectIdFromUrl(page.url());
     if (!target) throw new ProjectRequiredError();
+    useAccountFor(target, page);
 
     const rootUrl = projectSubUrl(target, "");
     const onProject = projectIdFromUrl(page.url()) === target;
@@ -206,18 +249,17 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
       return pinned ?? projectIdFromUrl(page.url());
     },
 
-    async setProject(idOrName: string) {
+    async setProject(idOrName: string, opts?: { account?: number }) {
       const page = await pageOf();
       let id: string | undefined;
       if (isUuid(idOrName)) {
         id = idOrName.trim().toLowerCase();
-        await page.goto(projectSubUrl(id, ""), { waitUntil: "domcontentloaded" });
-        if (projectIdFromUrl(page.url()) !== id) throw new Error(`Could not open Flow project ${id}.`);
-        // domcontentloaded fires before Flow's UI renders; wait for it so the next job does not mistake a
-        // half-loaded page for a signed-out one.
-        await flowLocators(page).promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
+        await openProjectById(page, id, opts?.account);
       } else {
+        // By name: search the dashboard of the given account (default: the one in use) and remember where it was.
+        if (opts?.account !== undefined) setFlowAccount(opts.account);
         id = await navigateToProject(page, idOrName); // throws if no card matches; never creates
+        accounts.set(id, getFlowAccount());
       }
       pinned = id;
       return id;
