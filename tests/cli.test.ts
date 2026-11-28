@@ -6,6 +6,9 @@ import { createProgram, runCli } from "../src/cli.js";
 describe("CLI", () => {
   it("runs an image command through automation", async () => {
     const automation: FlowAutomation = {
+      async uploadFiles() {
+        return [];
+      },
       runJob: vi.fn(async () => ({
         jobId: "cli-image",
         artifacts: [],
@@ -36,6 +39,9 @@ describe("CLI", () => {
 
   it("supports batch command with continue-on-failure flag", async () => {
     const automation: FlowAutomation = {
+      async uploadFiles() {
+        return [];
+      },
       runJob: vi.fn(async (input) => ({
         jobId: input.job.id,
         artifacts: [],
@@ -63,7 +69,8 @@ describe("CLI", () => {
   it("rejects malformed integer options", async () => {
     const program = createProgram({
       automation: {
-        runJob: vi.fn()
+        runJob: vi.fn(),
+        uploadFiles: vi.fn()
       }
     });
 
@@ -86,6 +93,9 @@ describe("CLI", () => {
 
   it("uses Chrome by default for real browser commands and supports no-headed", async () => {
     const automation: FlowAutomation = {
+      async uploadFiles() {
+        return [];
+      },
       runJob: vi.fn(async () => ({
         jobId: "headed-image",
         artifacts: [],
@@ -116,7 +126,8 @@ describe("CLI", () => {
   it("rejects unsupported browser channels", async () => {
     const program = createProgram({
       automation: {
-        runJob: vi.fn()
+        runJob: vi.fn(),
+        uploadFiles: vi.fn()
       }
     });
 
@@ -414,6 +425,9 @@ describe("CLI", () => {
   it("passes --upscale and --character to the image job", async () => {
     let capturedJob: unknown;
     const automation: FlowAutomation = {
+      async uploadFiles() {
+        return [];
+      },
       runJob: vi.fn(async (input) => {
         capturedJob = input.job;
         return {

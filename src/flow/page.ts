@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Page } from "playwright";
 import {
   CreditLimitError,
@@ -10,12 +10,12 @@ import {
 } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { downloadResult, type DownloadQuality } from "./download.js";
-import { findMediaSrc, mediaIdForSrc, newResultSrcs, snapshotKeys } from "./media.js";
+import { findMediaSrc, mediaIdForSrc, mediaKey, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
 import type { GFlowJob } from "../jobs/schema.js";
-import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult } from "./types.js";
+import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult, UploadedFile } from "./types.js";
 import { flowLocators } from "./locators.js";
 import { UiContractError } from "../errors.js";
-import { assetToken, dismissOpenLayers, pickAssetByName, pickAssetBySrc, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
+import { assetToken, dismissOpenLayers, pickAssetByName, pickAssetBySrc, uploadViaPicker, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
 
 // Flow's canonical home. It used to live at labs.google/fx/tools/flow, which still redirects here.
 export const FLOW_URL = "https://flow.google.com";
@@ -269,6 +269,39 @@ export class FlowPage implements FlowAutomation {
     });
 
     await confirmPicker(this.page, dialog);
+  }
+
+  async uploadFiles(files: string[]): Promise<UploadedFile[]> {
+    const out: UploadedFile[] = [];
+    for (const file of files) {
+      const name = basename(file);
+      const before = await snapshotKeys(this.page);
+      await dismissOpenLayers(this.page);
+      await this.openIngredientPicker();
+      await uploadViaPicker(this.page, file);
+      await dismissOpenLayers(this.page);
+
+      // The new asset becomes a grid tile titled with the file name. Look for one we have not seen; if the grid
+      // does not pick it up on its own, reload once (it is already saved server-side by now).
+      const find = async (): Promise<string | undefined> =>
+        (await readMediaRefs(this.page)).find((r) => r.label === name && r.id !== undefined && !before.has(mediaKey(r)))?.id;
+      let id: string | undefined;
+      for (let i = 0; i < 10 && !id; i += 1) {
+        id = await find();
+        if (!id) await this.page.waitForTimeout(600);
+      }
+      if (!id) {
+        await this.page.reload({ waitUntil: "domcontentloaded" });
+        await flowLocators(this.page).promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
+        for (let i = 0; i < 10 && !id; i += 1) {
+          id = await find();
+          if (!id) await this.page.waitForTimeout(600);
+        }
+      }
+      if (!id) throw new GenerationFailedError(`"${name}" uploaded, but its tile did not show up in the project grid.`);
+      out.push({ file, mediaId: id });
+    }
+    return out;
   }
 
   // Attach existing project media (by media id) as reference ingredients. Primary path is what a person does:

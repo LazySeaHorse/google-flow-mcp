@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename } from "node:fs/promises";
-import { extname, join, relative, resolve } from "node:path";
+import { basename, extname, join, relative, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -12,7 +12,7 @@ import {
   RateLimitedError,
   UiContractError
 } from "../errors.js";
-import type { FlowArtifact } from "../flow/types.js";
+import type { FlowArtifact, UploadedFile } from "../flow/types.js";
 import { parseImageJob, parseVideoJob } from "../jobs/schema.js";
 import type { FlowBackend } from "./backend.js";
 import type { MediaCatalog } from "./catalog.js";
@@ -152,6 +152,30 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     );
   }
 
+  /** True for a local file path (has a directory part or an image extension), false for an alias word. */
+  const isPathLike = (ref: string): boolean => /[\\/]/.test(ref) || /\.(png|jpe?g|webp|gif)$/i.test(ref);
+
+  /** Absolute paths of local images to upload; fails fast on a missing file or an unsupported type. */
+  function resolveUploadPaths(files: string[]): string[] {
+    return files.map((file) => {
+      const abs = resolve(file);
+      if (!existsSync(abs)) throw new GFlowError("NO_LOCAL_FILE", `File not found: ${file}`);
+      if (!/\.(png|jpe?g|webp)$/i.test(abs)) throw new GFlowError("BAD_FILE", `${basename(abs)}: only png, jpg and webp images can be uploaded.`);
+      return abs;
+    });
+  }
+
+  /** Give uploaded files aliases. The original file is the local copy (nothing is moved or renamed). */
+  function registerUploads(projectId: string, uploaded: UploadedFile[]): JobOutput {
+    const items: JobItem[] = [];
+    for (const { file, mediaId } of uploaded) {
+      const alias = aliasOf(projectId, mediaId);
+      catalog.set(projectId, mediaId, { type: "image", path: file, prompt: `uploaded ${basename(file)}` });
+      items.push({ alias, type: "image", path: rel(file) });
+    }
+    return { items };
+  }
+
   /**
    * Give freshly generated artifacts their aliases, rename their files to `<alias>.<ext>`,
    * and record what we know about them.
@@ -240,7 +264,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         ratio: ratio.optional(),
         outputs: z.number().int().min(1).max(4).optional(),
         characters: z.array(z.string()).optional().describe("Saved character names to reference"),
-        refs: z.array(z.string()).max(10).optional().describe("Aliases of existing project images to use as reference ingredients"),
+        refs: z.array(z.string()).max(10).optional().describe("Reference images: aliases of project images, or local file paths (uploaded first)"),
         upscale: z.enum(["2k", "4k"]).optional(),
         force
       },
@@ -250,7 +274,11 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
       guarded(async () => {
         const projectId = await requireProject();
         // Resolve aliases now so an unknown one fails immediately, not minutes into the queue.
-        const ingredients = (args.refs ?? []).map((ref) => registry.resolve(projectId, ref));
+        const refs = args.refs ?? [];
+        const filePaths = resolveUploadPaths(refs.filter(isPathLike));
+        const ingredients = refs.filter((ref) => !isPathLike(ref)).map((ref) => registry.resolve(projectId, ref));
+        // Local files are uploaded once per call, by whichever job runs first, then shared by the whole batch.
+        let uploads: Promise<UploadedFile[]> | undefined;
         const prompts = Array.isArray(args.prompt) ? args.prompt : [args.prompt];
         // Validate every prompt before queuing any, so a bad one does not leave a half-submitted batch.
         for (const prompt of prompts) assertPromptClean(prompt, registry.liveAliases(projectId), args.force);
@@ -272,7 +300,14 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           return queue.submit("image", truncate(oneLine(prompt), 40), async () => {
             const pid = await backend.ensureProject({ root: true });
             const { flow } = await backend.automations();
-            const result = await flow.runJob({ job, outDir: outDirFor(pid) });
+            let runnable = job;
+            if (filePaths.length > 0) {
+              uploads ??= flow.uploadFiles(filePaths);
+              const uploaded = await uploads;
+              registerUploads(pid, uploaded);
+              runnable = { ...job, ingredients: [...job.ingredients, ...uploaded.map((u) => u.mediaId)] };
+            }
+            const result = await flow.runJob({ job: runnable, outDir: outDirFor(pid) });
             return finalize(pid, result.artifacts, { prompt, model, ratio: ratioChoice, type: "image" });
           });
         });
@@ -332,6 +367,28 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
             duration: durationChoice,
             type: "video"
           });
+        });
+        return text(queuedMessage(record));
+      })
+  );
+
+  server.registerTool(
+    "upload",
+    {
+      title: "Upload images",
+      description:
+        "Upload local image files (png, jpg, webp) into the active project. Returns a job id; the result gives one alias per file. Use the alias in refs, edit_media or view_media.",
+      inputSchema: { files: z.array(z.string()).min(1).max(10).describe("Local file paths") },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
+    },
+    (args) =>
+      guarded(async () => {
+        await requireProject();
+        const files = resolveUploadPaths(args.files);
+        const record = queue.submit("upload", truncate(files.map((f) => basename(f)).join(", "), 40), async () => {
+          const pid = await backend.ensureProject({ root: true });
+          const { flow } = await backend.automations();
+          return registerUploads(pid, await flow.uploadFiles(files));
         });
         return text(queuedMessage(record));
       })

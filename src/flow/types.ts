@@ -19,8 +19,16 @@ export interface FlowAutomationRunInput {
   outDir: string;
 }
 
+export interface UploadedFile {
+  file: string;
+  /** Flow's media id of the new project asset. */
+  mediaId: string;
+}
+
 export interface FlowAutomation {
   runJob(input: FlowAutomationRunInput): Promise<FlowJobResult>;
+  /** Upload local image files into the active project; resolves once each shows up in the project grid. */
+  uploadFiles(files: string[]): Promise<UploadedFile[]>;
 }
 
 export interface CharacterSummary {

@@ -408,6 +408,31 @@ async function finishPick(page: Page, options: Locator): Promise<void> {
   await options.first().waitFor({ state: "hidden", timeout: 10000 }).catch(() => undefined);
 }
 
+/**
+ * Upload a local file through the OPEN ingredient picker: "Upload media" opens a native file chooser; the file
+ * then shows in the list as "Uploading" and turns into a normal asset (it is not auto-selected any more).
+ * Resolves when the upload has finished.
+ */
+export async function uploadViaPicker(page: Page, filePath: string): Promise<void> {
+  const name = filePath.split(/[\\/]/).pop() ?? filePath;
+  const upload = page.locator(`${PICKER} button`).filter({ hasText: /upload media/i }).first();
+  await upload.waitFor({ state: "visible", timeout: 10000 });
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10000 }), upload.click()]);
+  await chooser.setFiles(filePath);
+  const done = await page
+    .waitForFunction(
+      (n) => {
+        const item = [...document.querySelectorAll(".cdk-overlay-container [role=option]")].find((o) => ((o as HTMLElement).innerText || "").includes(n));
+        return Boolean(item) && !/uploading/i.test((item as HTMLElement).innerText);
+      },
+      name,
+      { timeout: 90000 }
+    )
+    .then(() => true)
+    .catch(() => false);
+  if (!done) throw new GenerationFailedError(`Flow did not finish uploading "${name}" (unsupported file, too large, or a network problem).`);
+}
+
 /** Flow serves the same image as `.../asb/<token>=s512-rw` (thumbnail), `=s1600-rw`, ...: the token is the identity. */
 export const assetToken = (src: string): string => src.split("=")[0] ?? src;
 

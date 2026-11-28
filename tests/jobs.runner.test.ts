@@ -24,6 +24,9 @@ describe("runJobs", () => {
     const outDir = await mkdtemp(join(tmpdir(), "gflow-run-"));
     const calls: string[] = [];
     const automation: FlowAutomation = {
+      async uploadFiles() {
+        return [];
+      },
       async runJob(input) {
         calls.push(input.job.id);
         return {
@@ -50,6 +53,9 @@ describe("runJobs", () => {
   it("stops on rate limiting even when continueOnFailure is true", async () => {
     const outDir = await mkdtemp(join(tmpdir(), "gflow-run-"));
     const automation: FlowAutomation = {
+      async uploadFiles() {
+        return [];
+      },
       async runJob() {
         throw new RateLimitedError("Too many requests");
       }

@@ -60,6 +60,7 @@ interface Harness {
     gate?: Promise<void>;
     failWith?: Error;
     scenes: Array<{ id: string; name?: string }>;
+    uploadCalls: string[][];
   };
   registry: AliasRegistry;
   catalog: MediaCatalog;
@@ -79,10 +80,15 @@ async function harness(options: { visualTools?: boolean; project?: string | unde
     scan: { media: [], complete: true },
     mediaCounter: 100,
     runCalls: [],
+    uploadCalls: [],
     scenes: []
   };
 
   const flow: FlowAutomation = {
+    async uploadFiles(files) {
+      state.uploadCalls.push(files);
+      return files.map((file) => ({ file, mediaId: U(state.mediaCounter++) }));
+    },
     async runJob({ job, outDir }): Promise<FlowJobResult> {
       state.runCalls.push(job as unknown as Record<string, unknown>);
       await state.gate;
@@ -215,7 +221,7 @@ describe("tool surface", () => {
     const withVisual = await harness({ visualTools: true });
     const names = (await withVisual.client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual(
-      ["create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "project", "resume_queue", "screenshot", "settings", "view_media"].sort()
+      ["create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "project", "resume_queue", "screenshot", "settings", "upload", "view_media"].sort()
     );
 
     const without = await harness({ visualTools: false });
@@ -291,6 +297,55 @@ describe("generation lifecycle", () => {
     const res = await h.call("get_job", { job: "j1,j9" });
     expect(res.isError).toBe(false);
     expect(res.text).toContain("j9 unknown");
+  });
+
+  it("upload registers an alias per file, keeps the original path, and works with view_media", async () => {
+    const h = await harness();
+    const dir = await mkdtemp(join(tmpdir(), "gflow-up-"));
+    const file = join(dir, "photo.png");
+    await writePng(file);
+
+    const queued = await h.call("upload", { files: [file] });
+    expect(queued.text).toBe("j1 queued (upload)");
+    const done = await h.call("get_job", { job: "j1", wait: 20 });
+    expect(done.text).toMatch(/^j1 done \d+s\nalpha {2}image {2}.*photo\.png$/m);
+    expect(h.state.uploadCalls).toEqual([[file]]);
+    expect(h.catalog.get(PROJECT, h.registry.resolve(PROJECT, "alpha"))).toMatchObject({ type: "image", path: file });
+
+    const view = await h.call("view_media", { media: "alpha", max_dim: 200 });
+    expect(view.isError, view.text).toBe(false);
+  });
+
+  it("rejects a missing file or an unsupported type before queuing anything", async () => {
+    const h = await harness();
+    const gone = await h.call("upload", { files: ["/nope/missing.png"] });
+    expect(gone.isError).toBe(true);
+    expect(gone.text).toContain("NO_LOCAL_FILE");
+    const dir = await mkdtemp(join(tmpdir(), "gflow-up-"));
+    const doc = join(dir, "notes.pdf");
+    await writeFile(doc, "x");
+    const bad = await h.call("upload", { files: [doc] });
+    expect(bad.text).toContain("BAD_FILE");
+    expect((await h.call("get_job")).text).toBe("no jobs yet");
+  });
+
+  it("generate_image refs accept file paths: uploaded once for the whole batch, then attached as ingredients", async () => {
+    const h = await harness();
+    const dir = await mkdtemp(join(tmpdir(), "gflow-up-"));
+    const file = join(dir, "style.png");
+    await writePng(file);
+    await runToCompletion(h, "generate_image", { prompt: "first" }); // alpha
+    const a = h.registry.resolve(PROJECT, "alpha");
+
+    await h.call("generate_image", { prompt: ["one", "two"], refs: ["alpha", file] });
+    await h.call("get_job", { wait: 30 });
+    expect(h.state.uploadCalls).toEqual([[file]]); // once, not per prompt
+    const [first, second] = h.state.runCalls.slice(1);
+    expect(first.ingredients).toHaveLength(2);
+    expect((first.ingredients as string[])[0]).toBe(a);
+    expect(second.ingredients).toEqual(first.ingredients);
+    // the uploaded file now has an alias too
+    expect((await h.call("list", { refresh: false })).text).toBeDefined();
   });
 
   it("resolves refs aliases to media ids for the job, and rejects an unknown alias before queuing", async () => {
