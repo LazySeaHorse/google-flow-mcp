@@ -132,15 +132,19 @@ export class FlowPage implements FlowAutomation {
     for (let index = 0; index < Math.min(input.job.outputs, newSrcs.length); index += 1) {
       const basename = artifactBasename(input.job.id, index + 1);
       const mediaId = await mediaIdForSrc(this.page, newSrcs[index]);
-      const { assetPath, quality: savedQuality } = await downloadResult({
+      const { assetPath, quality: savedQuality, preview } = await downloadResult({
         page: this.page,
         context,
         src: newSrcs[index],
         type: input.job.type,
         quality,
         outDir: input.outDir,
-        basename
+        basename,
+        mediaId
       });
+      if (preview && !notes.some((n) => n.startsWith("preview only"))) {
+        notes.push("preview only: Flow's download menu failed, so a small (512px) copy was saved. Call download(media=[alias]) to fetch the full image");
+      }
       if (savedQuality !== quality && !notes.some((n) => n.startsWith(quality))) {
         notes.push(`${quality} is not available on this plan; saved ${savedQuality === "original" ? "1k" : savedQuality} instead`);
       }

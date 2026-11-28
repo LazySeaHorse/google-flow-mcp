@@ -34,12 +34,19 @@ export interface DownloadInput {
   quality: DownloadQuality;
   outDir: string;
   basename: string; // e.g. "job1-001" (no extension)
+  /** Flow's media id of the result, when known. Lets an image be saved through its grid tile's right-click menu. */
+  mediaId?: string;
 }
 
 export interface DownloadOutput {
   assetPath: string;
   /** The tier actually saved; lower than requested when a higher one needs a plan upgrade. */
   quality: DownloadQuality;
+  /**
+   * True when only the grid thumbnail could be saved (about 512 px, webp). The caller must say so: the file is
+   * not the full image, and reporting it as "original" quality hid that for a whole batch of flyers.
+   */
+  preview?: boolean;
 }
 
 const QUALITY_LADDER: DownloadQuality[] = ["4k", "2k", "original"];
@@ -51,6 +58,15 @@ export async function downloadResult(input: DownloadInput): Promise<DownloadOutp
   await mkdir(input.outDir, { recursive: true });
   let opened = false;
   try {
+    // Images: the tile's right-click menu first. It needs no viewer, opens in a second and gave the real file
+    // every time, while opening the viewer sometimes timed out and left only the thumbnail.
+    if (input.mediaId && input.type === "image") {
+      try {
+        return await downloadFromTile(input.page, tileForMedia(input.page, input.mediaId), input.quality, input.outDir, input.basename);
+      } catch {
+        await input.page.keyboard.press("Escape").catch(() => undefined);
+      }
+    }
     if (await openViewerForResult(input.page, input.src)) {
       opened = true;
       const viaMenu = await downloadViaMenu(input);
@@ -180,7 +196,8 @@ async function fallbackFetch(input: DownloadInput): Promise<DownloadOutput> {
   const assetPath = join(outDir, `${basename}${extensionFor(type, contentType)}`);
   await mkdir(dirname(assetPath), { recursive: true });
   await writeFile(assetPath, Buffer.from(await response.body()));
-  return { assetPath, quality: "original" };
+  // A grid tile's src is a thumbnail (`=s512-rw`), not the full image.
+  return { assetPath, quality: "original", preview: /=s\d+-rw/.test(src) };
 }
 
 // ---------------------------------------------------------------- project tile context menu

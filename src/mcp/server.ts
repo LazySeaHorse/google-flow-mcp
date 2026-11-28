@@ -1,5 +1,5 @@
 import { existsSync, statSync } from "node:fs";
-import { mkdir, readFile, rename } from "node:fs/promises";
+import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -451,7 +451,15 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           const mediaId = registry.resolve(projectId, ref);
           return { mediaId, alias: registry.peekAlias(projectId, mediaId) ?? ref, info: catalog.get(projectId, mediaId) };
         });
-        const have = (w: (typeof wanted)[number]): boolean => Boolean(w.info?.path && existsSync(w.info.path));
+        // A 512 px .webp is the grid thumbnail an older fallback saved, not the image: fetch it again.
+        const isPreview = async (path: string): Promise<boolean> => {
+          if (!/\.webp$/i.test(path)) return false;
+          const m = /(\d+)x(\d+)/.exec((await imageSize(path)) ?? "");
+          return Boolean(m) && Math.max(Number(m?.[1]), Number(m?.[2])) <= 512;
+        };
+        const onDisk = new Set<string>();
+        for (const w of wanted) if (w.info?.path && existsSync(w.info.path) && !(await isPreview(w.info.path))) onDisk.add(w.mediaId);
+        const have = (w: (typeof wanted)[number]): boolean => onDisk.has(w.mediaId);
         // Nothing to fetch (everything is on disk, no upscale asked): answer without touching the browser.
         if (!args.upscale && wanted.every(have)) {
           const lines = await Promise.all(wanted.map(async (w) => `${w.alias}  ${w.info?.type ?? "image"}  ${(await imageSize(String(w.info?.path))) ?? ""}  ${rel(String(w.info?.path))}`.replace(/ {2}(?= {2})/, "")));
@@ -470,7 +478,9 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
             for (const file of got) {
               const w = need1k.find((x) => x.mediaId === file.mediaId);
               if (!w) continue;
+              const stale = w.info?.path;
               catalog.set(pid, w.mediaId, { type: "image", path: file.path, prompt: w.info?.prompt });
+              if (stale && stale !== file.path && existsSync(stale)) await rm(stale, { force: true });
               items.push({ alias: w.alias, type: "image", path: rel(file.path), size: await imageSize(file.path) });
             }
           }
