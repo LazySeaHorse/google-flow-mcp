@@ -417,6 +417,63 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
   );
 
   server.registerTool(
+    "download",
+    {
+      title: "Download project images",
+      description:
+        "Save project images to local files: media made by hand in Flow, or one a job did not fetch. Returns a path per alias (images already on disk are returned as they are). upscale=2k also saves a 2K copy as <alias>-2k.",
+      inputSchema: {
+        media: z.array(z.string()).min(1).max(12).describe("Aliases to download"),
+        upscale: z.enum(["2k"]).optional()
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
+    },
+    (args) =>
+      guarded(async () => {
+        const projectId = await requireProject();
+        const wanted = args.media.map((ref) => {
+          const mediaId = registry.resolve(projectId, ref);
+          return { mediaId, alias: registry.peekAlias(projectId, mediaId) ?? ref, info: catalog.get(projectId, mediaId) };
+        });
+        const have = (w: (typeof wanted)[number]): boolean => Boolean(w.info?.path && existsSync(w.info.path));
+        // Nothing to fetch (everything is on disk, no upscale asked): answer without touching the browser.
+        if (!args.upscale && wanted.every(have)) {
+          const lines = await Promise.all(wanted.map(async (w) => `${w.alias}  ${w.info?.type ?? "image"}  ${(await imageSize(String(w.info?.path))) ?? ""}  ${rel(String(w.info?.path))}`.replace(/ {2}(?= {2})/, "")));
+          return text(lines.join("\n"));
+        }
+        const record = queue.submit("download", truncate(wanted.map((w) => w.alias).join(", "), 40), async () => {
+          const pid = await backend.ensureProject({ root: true, fresh: true });
+          const { flow } = await backend.automations();
+          const dir = outDirFor(pid);
+          // 1K for what has no file yet; the 2K copies (named <alias>-2k) for everything when upscale is set.
+          const need1k = wanted.filter((w) => !have(w));
+          const items: JobItem[] = [];
+          const notes: string[] = [];
+          if (need1k.length > 0) {
+            const got = await flow.downloadMedia(need1k.map((w) => ({ mediaId: w.mediaId, basename: w.alias })), "original", dir);
+            for (const file of got) {
+              const w = need1k.find((x) => x.mediaId === file.mediaId);
+              if (!w) continue;
+              catalog.set(pid, w.mediaId, { type: "image", path: file.path, prompt: w.info?.prompt });
+              items.push({ alias: w.alias, type: "image", path: rel(file.path), size: await imageSize(file.path) });
+            }
+          }
+          if (args.upscale) {
+            const got = await flow.downloadMedia(wanted.map((w) => ({ mediaId: w.mediaId, basename: `${w.alias}-2k` })), "2k", dir);
+            for (const file of got) {
+              const w = wanted.find((x) => x.mediaId === file.mediaId);
+              if (!w) continue;
+              if (file.quality !== "2k") notes.push(`${w.alias}: 2k not available, saved ${file.quality === "original" ? "1k" : file.quality}`);
+              items.push({ alias: `${w.alias}-2k`, type: "image", path: rel(file.path), size: await imageSize(file.path) });
+            }
+          }
+          return { items, note: notes.length > 0 ? notes.join("; ") : undefined } satisfies JobOutput;
+        });
+        return text(queuedMessage(record));
+      })
+  );
+
+  server.registerTool(
     "edit_media",
     {
       title: "Edit media",

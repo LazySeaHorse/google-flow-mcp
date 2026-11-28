@@ -61,6 +61,7 @@ interface Harness {
     failWith?: Error;
     scenes: Array<{ id: string; name?: string }>;
     uploadCalls: string[][];
+    downloadCalls: Array<{ ids: string[]; quality: string }>;
     /** Make the next generation report this media id (simulates a job picking up an old tile). */
     nextMediaId?: string;
   };
@@ -83,10 +84,22 @@ async function harness(options: { visualTools?: boolean; project?: string | unde
     mediaCounter: 100,
     runCalls: [],
     uploadCalls: [],
+    downloadCalls: [],
     scenes: []
   };
 
   const flow: FlowAutomation = {
+    async downloadMedia(items, quality, outDir) {
+      state.downloadCalls.push({ ids: items.map((i) => i.mediaId), quality });
+      await mkdir(outDir, { recursive: true });
+      const out = [];
+      for (const { mediaId, basename } of items) {
+        const path = join(outDir, `${basename}.png`);
+        await writePng(path, 640, 480);
+        out.push({ mediaId, path, quality });
+      }
+      return out;
+    },
     async uploadFiles(files) {
       state.uploadCalls.push(files);
       return files.map((file) => ({ file, mediaId: U(state.mediaCounter++) }));
@@ -226,7 +239,7 @@ describe("tool surface", () => {
     const withVisual = await harness({ visualTools: true });
     const names = (await withVisual.client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual(
-      ["create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "project", "resume_queue", "screenshot", "settings", "upload", "view_media"].sort()
+      ["create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "download", "project", "resume_queue", "screenshot", "settings", "upload", "view_media"].sort()
     );
 
     const without = await harness({ visualTools: false });
@@ -391,6 +404,42 @@ describe("generation lifecycle", () => {
     expect(first.text).toMatch(/^[a-z]+ {2}image {2}800x600 {2}/m);
     const latest = (await h.call("get_job")).text.split("\n").filter((l) => /^j\d+ done /.test(l));
     expect(latest.map((l) => l.split(" ")[0])).toEqual(["j3", "j4", "j5", "j6", "j7", "j8"]);
+  });
+
+  it("download fetches media that has no local file, registers the path, and view_media then works", async () => {
+    const h = await harness();
+    h.state.scan = { complete: true, media: [{ id: U(1), type: "image", src: "s" }] }; // made by hand in Flow
+    await h.call("list");
+
+    const queued = await h.call("download", { media: ["alpha"] });
+    expect(queued.text).toBe("j1 queued (download)");
+    const done = await h.call("get_job", { job: "j1", wait: 20 });
+    expect(done.text).toMatch(/^alpha {2}image {2}640x480 {2}.*alpha\.png$/m);
+    expect(h.state.downloadCalls).toEqual([{ ids: [U(1)], quality: "original" }]);
+    expect(existsSync(String(h.catalog.get(PROJECT, U(1))?.path))).toBe(true);
+
+    const view = await h.call("view_media", { media: "alpha", max_dim: 200 });
+    expect(view.isError, view.text).toBe(false);
+  });
+
+  it("download answers from disk, without touching the browser, when the file is already there", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "already local" }); // alpha
+    const res = await h.call("download", { media: ["alpha"] });
+    expect(res.isError).toBe(false);
+    expect(res.text).toMatch(/^alpha {2}image {2}800x600 {2}.*alpha\.png$/);
+    expect(h.state.downloadCalls).toEqual([]);
+  });
+
+  it("download upscale=2k also saves <alias>-2k and keeps the 1K path", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "make it big" }); // alpha
+    const original = String(h.catalog.get(PROJECT, h.registry.resolve(PROJECT, "alpha"))?.path);
+    await h.call("download", { media: ["alpha"], upscale: "2k" });
+    const done = await h.call("get_job", { job: "j2", wait: 20 });
+    expect(done.text).toMatch(/alpha-2k {2}image .*alpha-2k\.png/);
+    expect(h.state.downloadCalls).toEqual([{ ids: [h.registry.resolve(PROJECT, "alpha")], quality: "2k" }]);
+    expect(String(h.catalog.get(PROJECT, h.registry.resolve(PROJECT, "alpha"))?.path)).toBe(original);
   });
 
   it("never leaks the media UUID into tool output", async () => {

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import type { BrowserContext, Download, Locator, Page } from "playwright";
+import { dismissOpenLayers } from "./ui.js";
 import { GenerationFailedError } from "../errors.js";
 
 export type DownloadQuality = "original" | "2k" | "4k";
@@ -179,4 +180,70 @@ async function fallbackFetch(input: DownloadInput): Promise<DownloadOutput> {
   await mkdir(dirname(assetPath), { recursive: true });
   await writeFile(assetPath, Buffer.from(await response.body()));
   return { assetPath, quality: "original" };
+}
+
+// ---------------------------------------------------------------- project tile context menu
+//
+// Right-clicking a tile in the project grid opens a menu: Favorite, Reuse prompt, Animate, Add to prompt, Download
+// (submenu: 1K Original / 2K Upscaled / 4K), Copy, Rename, Share, Set project cover, Flag output, Move to trash.
+// It works on any tile without opening the viewer.
+
+/** The grid tile (role=group) that renders the media with this id. */
+export const tileForMedia = (page: Page, mediaId: string): Locator =>
+  page.locator("[role=group]").filter({ has: page.locator(`img[data-media-id="${mediaId}"]`) }).first();
+
+/** Right-click `tile` and wait for its context menu. */
+export async function openTileMenu(page: Page, tile: Locator): Promise<void> {
+  await dismissOpenLayers(page);
+  await tile.scrollIntoViewIfNeeded().catch(() => undefined);
+  await tile.click({ button: "right", timeout: 8000 });
+  await page.locator(".cdk-overlay-container [role=menuitem]").first().waitFor({ state: "visible", timeout: 5000 });
+}
+
+/** Click the open context menu's item whose text matches `label`. Returns false when there is no such item. */
+export async function clickTileMenuItem(page: Page, label: RegExp): Promise<boolean> {
+  const item = page.locator(".cdk-overlay-container [role=menuitem]").filter({ hasText: label }).first();
+  if (!(await item.isVisible().catch(() => false))) return false;
+  await item.click({ timeout: 5000 });
+  return true;
+}
+
+/**
+ * Download a grid tile at `quality` through its context menu (Download > tier), saved as <outDir>/<basename>.<ext>.
+ * Falls down the quality ladder when a tier is gated on the plan, like the viewer path does.
+ */
+export async function downloadFromTile(
+  page: Page,
+  tile: Locator,
+  quality: DownloadQuality,
+  outDir: string,
+  basename: string
+): Promise<DownloadOutput> {
+  await mkdir(outDir, { recursive: true });
+  await openTileMenu(page, tile);
+  try {
+    await page.locator(".cdk-overlay-container [role=menuitem]").filter({ hasText: /^\s*download/i }).first().hover();
+    await page.waitForTimeout(700);
+    let chosen: DownloadQuality | undefined;
+    for (const q of QUALITY_LADDER.slice(QUALITY_LADDER.indexOf(quality))) {
+      const marked = await markMenuItem(page, q);
+      if (marked === "ok") {
+        chosen = q;
+        break;
+      }
+      if (marked === "none") break;
+    }
+    if (!chosen) throw new GenerationFailedError("The tile's Download menu has no usable size.");
+    const [download] = await Promise.all([
+      page.waitForEvent("download", { timeout: 60000 }),
+      page.locator('[data-gflow-dl="1"]').first().click()
+    ]);
+    const ext = extname(download.suggestedFilename()) || ".jpg";
+    const assetPath = join(outDir, `${basename}${ext}`);
+    await download.saveAs(assetPath);
+    return { assetPath, quality: chosen };
+  } finally {
+    await page.evaluate(() => document.querySelectorAll("[data-gflow-dl]").forEach((e) => e.removeAttribute("data-gflow-dl"))).catch(() => undefined);
+    await dismissOpenLayers(page);
+  }
 }

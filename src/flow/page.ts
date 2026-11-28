@@ -9,10 +9,10 @@ import {
   RateLimitedError
 } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
-import { downloadResult, type DownloadQuality } from "./download.js";
+import { clickTileMenuItem, downloadFromTile, downloadResult, openTileMenu, tileForMedia, type DownloadQuality } from "./download.js";
 import { findMediaSrc, mediaIdForSrc, mediaKey, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
 import type { GFlowJob } from "../jobs/schema.js";
-import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult, UploadedFile } from "./types.js";
+import type { DownloadedFile, FlowAutomation, FlowAutomationRunInput, FlowJobResult, UploadedFile } from "./types.js";
 import { flowLocators } from "./locators.js";
 import { GFlowError, UiContractError } from "../errors.js";
 import { assetToken, dismissOpenLayers, pickAssetByName, pickAssetBySrc, setVideoLength, uploadViaPicker, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
@@ -307,6 +307,17 @@ export class FlowPage implements FlowAutomation {
     await confirmPicker(this.page, dialog);
   }
 
+  async downloadMedia(items: Array<{ mediaId: string; basename: string }>, quality: DownloadQuality, outDir: string): Promise<DownloadedFile[]> {
+    const out: DownloadedFile[] = [];
+    for (const { mediaId, basename } of items) {
+      const src = await findMediaSrc(this.page, mediaId, 15000);
+      if (!src) throw new GenerationFailedError(`Media ${mediaId.slice(0, 8)} is not visible in the project grid (deleted, or an original hidden behind its edited version).`);
+      const saved = await downloadFromTile(this.page, tileForMedia(this.page, mediaId), quality, outDir, basename);
+      out.push({ mediaId, path: saved.assetPath, quality: saved.quality });
+    }
+    return out;
+  }
+
   async uploadFiles(files: string[]): Promise<UploadedFile[]> {
     const out: UploadedFile[] = [];
     for (const file of files) {
@@ -350,9 +361,8 @@ export class FlowPage implements FlowAutomation {
     }
   }
 
-  // Attach existing project media (by media id) as reference ingredients. Primary path is what a person does:
-  // drag the tile from the grid onto the prompt bar. If the drop does not register, fall back to the picker
-  // behind the prompt bar's "+" (pick the option showing the same image). Either way, confirm that a chip with
+  // Attach existing project media (by media id) as reference ingredients: the tile's right-click "Add to prompt",
+  // else dragging the tile onto the prompt bar, else the picker behind the prompt bar's "+". Either way, confirm that a chip with
   // the same image landed in the prompt bar, so a job never silently generates without its references.
   private async addIngredients(mediaIds: string[]): Promise<void> {
     const waitForChip = (token: string, timeout: number): Promise<boolean> =>
@@ -371,13 +381,26 @@ export class FlowPage implements FlowAutomation {
       const token = assetToken(src);
       await dismissOpenLayers(this.page);
 
+      // 1) the tile's right-click menu: "Add to prompt" (one deterministic click).
       const image = this.page.locator(`img[data-media-id="${id}"]`).first();
-      const tile = this.page.locator("[role=group]").filter({ has: image }).first();
+      const tile = tileForMedia(this.page, id);
+      try {
+        await openTileMenu(this.page, tile);
+        if (await clickTileMenuItem(this.page, /add to prompt/i)) {
+          await dismissOpenLayers(this.page);
+          if (await waitForChip(token, 4000)) continue;
+        }
+      } catch {
+        // fall through to dragging
+      }
+      await dismissOpenLayers(this.page);
+
+      // 2) drag the tile onto the prompt bar, like a person would.
       const source = (await tile.count()) > 0 ? tile : image;
       await source.dragTo(flowLocators(this.page).promptBox.first(), { timeout: 8000 }).catch(() => undefined);
       if (await waitForChip(token, 4000)) continue;
 
-      // Fallback: the ingredient picker.
+      // 3) the ingredient picker behind the prompt bar's "+".
       await dismissOpenLayers(this.page);
       await this.openIngredientPicker();
       await pickAssetBySrc(this.page, src);

@@ -27,10 +27,19 @@ export interface UploadedFile {
   mediaId: string;
 }
 
+export interface DownloadedFile {
+  mediaId: string;
+  path: string;
+  /** The tier saved: "original" is 1K. */
+  quality: "original" | "2k" | "4k";
+}
+
 export interface FlowAutomation {
   runJob(input: FlowAutomationRunInput): Promise<FlowJobResult>;
   /** Upload local image files into the active project; resolves once each shows up in the project grid. */
   uploadFiles(files: string[]): Promise<UploadedFile[]>;
+  /** Download project tiles (by media id) through their right-click menu; works for media no job produced. */
+  downloadMedia(items: Array<{ mediaId: string; basename: string }>, quality: "original" | "2k" | "4k", outDir: string): Promise<DownloadedFile[]>;
 }
 
 export interface CharacterSummary {

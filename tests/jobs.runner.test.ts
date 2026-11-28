@@ -27,6 +27,9 @@ describe("runJobs", () => {
       async uploadFiles() {
         return [];
       },
+      async downloadMedia() {
+        return [];
+      },
       async runJob(input) {
         calls.push(input.job.id);
         return {
@@ -54,6 +57,9 @@ describe("runJobs", () => {
     const outDir = await mkdtemp(join(tmpdir(), "gflow-run-"));
     const automation: FlowAutomation = {
       async uploadFiles() {
+        return [];
+      },
+      async downloadMedia() {
         return [];
       },
       async runJob() {

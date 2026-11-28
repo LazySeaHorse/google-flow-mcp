@@ -9,6 +9,9 @@ describe("CLI", () => {
       async uploadFiles() {
         return [];
       },
+      async downloadMedia() {
+        return [];
+      },
       runJob: vi.fn(async () => ({
         jobId: "cli-image",
         artifacts: [],
@@ -42,6 +45,9 @@ describe("CLI", () => {
       async uploadFiles() {
         return [];
       },
+      async downloadMedia() {
+        return [];
+      },
       runJob: vi.fn(async (input) => ({
         jobId: input.job.id,
         artifacts: [],
@@ -70,7 +76,8 @@ describe("CLI", () => {
     const program = createProgram({
       automation: {
         runJob: vi.fn(),
-        uploadFiles: vi.fn()
+        uploadFiles: vi.fn(),
+        downloadMedia: vi.fn()
       }
     });
 
@@ -94,6 +101,9 @@ describe("CLI", () => {
   it("uses Chrome by default for real browser commands and supports no-headed", async () => {
     const automation: FlowAutomation = {
       async uploadFiles() {
+        return [];
+      },
+      async downloadMedia() {
         return [];
       },
       runJob: vi.fn(async () => ({
@@ -127,7 +137,8 @@ describe("CLI", () => {
     const program = createProgram({
       automation: {
         runJob: vi.fn(),
-        uploadFiles: vi.fn()
+        uploadFiles: vi.fn(),
+        downloadMedia: vi.fn()
       }
     });
 
@@ -426,6 +437,9 @@ describe("CLI", () => {
     let capturedJob: unknown;
     const automation: FlowAutomation = {
       async uploadFiles() {
+        return [];
+      },
+      async downloadMedia() {
         return [];
       },
       runJob: vi.fn(async (input) => {
