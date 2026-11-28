@@ -240,6 +240,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         ratio: ratio.optional(),
         outputs: z.number().int().min(1).max(4).optional(),
         characters: z.array(z.string()).optional().describe("Saved character names to reference"),
+        refs: z.array(z.string()).max(10).optional().describe("Aliases of existing project images to use as reference ingredients"),
         upscale: z.enum(["2k", "4k"]).optional(),
         force
       },
@@ -248,6 +249,8 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     (args) =>
       guarded(async () => {
         const projectId = await requireProject();
+        // Resolve aliases now so an unknown one fails immediately, not minutes into the queue.
+        const ingredients = (args.refs ?? []).map((ref) => registry.resolve(projectId, ref));
         const prompts = Array.isArray(args.prompt) ? args.prompt : [args.prompt];
         // Validate every prompt before queuing any, so a bad one does not leave a half-submitted batch.
         for (const prompt of prompts) assertPromptClean(prompt, registry.liveAliases(projectId), args.force);
@@ -263,6 +266,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
             ratio: ratioChoice,
             outputs: args.outputs ?? d.outputs ?? 1,
             character: args.characters ?? [],
+            ingredients,
             upscale: args.upscale
           });
           return queue.submit("image", truncate(oneLine(prompt), 40), async () => {

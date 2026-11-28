@@ -10,12 +10,12 @@ import {
 } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { downloadResult, type DownloadQuality } from "./download.js";
-import { mediaIdForSrc, newResultSrcs, snapshotKeys } from "./media.js";
+import { findMediaSrc, mediaIdForSrc, newResultSrcs, snapshotKeys } from "./media.js";
 import type { GFlowJob } from "../jobs/schema.js";
 import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult } from "./types.js";
 import { flowLocators } from "./locators.js";
 import { UiContractError } from "../errors.js";
-import { dismissOpenLayers, pickAssetByName, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
+import { assetToken, dismissOpenLayers, pickAssetByName, pickAssetBySrc, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
 
 // Flow's canonical home. It used to live at labs.google/fx/tools/flow, which still redirects here.
 export const FLOW_URL = "https://flow.google.com";
@@ -99,6 +99,7 @@ export class FlowPage implements FlowAutomation {
     for (const name of input.job.character ?? []) {
       await this.referenceCharacter(name);
     }
+    if (input.job.ingredients.length > 0) await this.addIngredients(input.job.ingredients);
 
     const before = await snapshotKeys(this.page, input.job.type, { allowData: true });
     await this.fillPrompt(input.job.prompt);
@@ -270,16 +271,55 @@ export class FlowPage implements FlowAutomation {
     await confirmPicker(this.page, dialog);
   }
 
-  // Reference a saved character in the current generation: open the ingredient picker from the prompt bar,
-  // switch to its Characters tab, pick the character by name and confirm. Throws if it is not there.
-  private async referenceCharacter(name: string): Promise<void> {
+  // Attach existing project media (by media id) as reference ingredients. Primary path is what a person does:
+  // drag the tile from the grid onto the prompt bar. If the drop does not register, fall back to the picker
+  // behind the prompt bar's "+" (pick the option showing the same image). Either way, confirm that a chip with
+  // the same image landed in the prompt bar, so a job never silently generates without its references.
+  private async addIngredients(mediaIds: string[]): Promise<void> {
+    const waitForChip = (token: string, timeout: number): Promise<boolean> =>
+      this.page
+        .waitForFunction(
+          (t) => [...document.querySelectorAll('img[alt="Ingredient image"]')].some((i) => ((i as HTMLImageElement).src ?? "").split("=")[0] === t),
+          token,
+          { timeout }
+        )
+        .then(() => true)
+        .catch(() => false);
+
+    for (const id of mediaIds) {
+      const src = await findMediaSrc(this.page, id, 15000);
+      if (!src) throw new GenerationFailedError(`Reference media ${id.slice(0, 8)} is not visible in the project grid (deleted, or an original hidden behind its edited version; use the newer alias).`);
+      const token = assetToken(src);
+      await dismissOpenLayers(this.page);
+
+      const image = this.page.locator(`img[data-media-id="${id}"]`).first();
+      const tile = this.page.locator("[role=group]").filter({ has: image }).first();
+      const source = (await tile.count()) > 0 ? tile : image;
+      await source.dragTo(flowLocators(this.page).promptBox.first(), { timeout: 8000 }).catch(() => undefined);
+      if (await waitForChip(token, 4000)) continue;
+
+      // Fallback: the ingredient picker.
+      await dismissOpenLayers(this.page);
+      await this.openIngredientPicker();
+      await pickAssetBySrc(this.page, src);
+      if (!(await waitForChip(token, 8000))) throw new UiContractError("Could not attach the reference image to the prompt bar.");
+    }
+  }
+
+  private async openIngredientPicker(): Promise<void> {
     const add = this.page
       .locator('button[aria-label="Add ingredients to the prompt box"]')
       .or(this.page.locator('button[aria-haspopup="dialog"]').filter({ hasText: /add_2/i }))
       .first();
-    if ((await add.count()) === 0) throw new UiContractError("Could not find Flow's 'Add ingredients' button to attach a character.");
-    await dismissOpenLayers(this.page);
+    if ((await add.count()) === 0) throw new UiContractError("Could not find Flow's 'Add ingredients' button.");
     await add.click();
+  }
+
+  // Reference a saved character in the current generation: open the ingredient picker from the prompt bar,
+  // switch to its Characters tab, pick the character by name and confirm. Throws if it is not there.
+  private async referenceCharacter(name: string): Promise<void> {
+    await dismissOpenLayers(this.page);
+    await this.openIngredientPicker();
     await pickAssetByName(this.page, name, /Characters/i);
   }
 

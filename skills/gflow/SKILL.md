@@ -50,6 +50,13 @@ Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
   after they fix it call `resume_queue` and resubmit skipped jobs.
 - A bad prompt (`GENERATION_BLOCKED`) fails only that job.
 
+## Reference images (ingredients)
+
+`generate_image(prompt="…", refs=["lookup","noun","manner"])` attaches existing project images (aliases) as
+references, by dragging their tiles onto the prompt bar, then generates a new image from them plus the prompt.
+Refer to them in the prompt by what they show ("the robot", "the lantern"), not by alias. An original that was
+edited is hidden behind its newer version; use the newer alias.
+
 ## Characters
 
 `create_character(name, prompt, ...)`, then `generate_image(prompt=..., characters=["Name"])`.

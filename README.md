@@ -409,7 +409,7 @@ claude mcp add gflow -e GFLOW_HOME="$HOME/.gflow-home" -- gflow mcp
 | Tool | Purpose |
 | --- | --- |
 | `settings` | Show/set defaults from one terse string (`"image pro 1:1 x2"`, `"video veo fast"`); lists the models/ratios Flow offers now and the credit cost |
-| `generate_image`, `generate_video` | Queue a generation (model, ratio, outputs, characters, frames, upscale). `generate_image` takes a list of prompts to batch |
+| `generate_image`, `generate_video` | Queue a generation (model, ratio, outputs, characters, frames, upscale). `generate_image` takes a list of prompts to batch and `refs` (aliases of existing images) as reference ingredients |
 | `edit_media`, `extend_scene`, `create_character` | Edit by alias, build long scenes, make reusable characters |
 | `get_job`, `resume_queue` | Poll one, several (`j1,j2`) or all jobs; resume a halted queue |
 | `list` | `media` (cached; `refresh` rescans), `scenes`, `characters`; paginated |

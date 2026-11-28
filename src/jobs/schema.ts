@@ -10,6 +10,7 @@ const baseJobSchema = z.object({
   outputs: z.number().int().min(1).max(8).default(1),
   out: z.string().min(1).default("./gflow-output"),
   timeout: z.number().int().min(1).optional(),
+  /** Media ids (UUIDs) of existing project media to attach as reference ingredients. */
   ingredients: z.array(z.string().min(1)).default([]),
   character: z.array(z.string().min(1)).default([]),
   upscale: z.enum(["2k", "4k"]).optional()

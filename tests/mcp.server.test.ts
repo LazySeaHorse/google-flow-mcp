@@ -293,6 +293,21 @@ describe("generation lifecycle", () => {
     expect(res.text).toContain("j9 unknown");
   });
 
+  it("resolves refs aliases to media ids for the job, and rejects an unknown alias before queuing", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "first" }); // alpha
+    await runToCompletion(h, "generate_image", { prompt: "second" }); // bravo
+    const a = h.registry.resolve(PROJECT, "alpha");
+    const b = h.registry.resolve(PROJECT, "bravo");
+
+    await runToCompletion(h, "generate_image", { prompt: "combine them", refs: ["alpha", "bravo"] });
+    expect(h.state.runCalls[2].ingredients).toEqual([a, b]);
+
+    const bad = await h.call("generate_image", { prompt: "x", refs: ["nonesuch"] });
+    expect(bad.isError).toBe(true);
+    expect(h.state.runCalls).toHaveLength(3);
+  });
+
   it("never leaks the media UUID into tool output", async () => {
     const h = await harness();
     const output = await runToCompletion(h, "generate_image", { prompt: "x" });

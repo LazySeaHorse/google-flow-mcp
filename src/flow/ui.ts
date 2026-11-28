@@ -389,8 +389,12 @@ export async function pickAssetByName(page: Page, name: string, tab?: RegExp): P
     throw new GenerationFailedError(`"${name}" was not found in Flow's asset picker${tab ? ` (${tab.source} tab)` : ""}. It has: ${titles.join(", ") || "nothing"}.`);
   }
   await wanted.click();
-  // Characters are added the moment they are clicked (the picker closes); images show a preview with an
-  // "Add to prompt" button. Handle both: confirm if the button shows up, otherwise accept that it closed.
+  await finishPick(page, options);
+}
+
+// Characters are added the moment they are clicked (the picker closes); images show a preview with an
+// "Add to prompt" button. Handle both: confirm if the button shows up, otherwise accept that it closed.
+async function finishPick(page: Page, options: Locator): Promise<void> {
   const confirm = page.locator(`${PICKER} button`).filter({ hasText: /add to (prompt|scene|character)/i }).first();
   const deadline = Date.now() + 6000;
   while (Date.now() < deadline) {
@@ -402,6 +406,48 @@ export async function pickAssetByName(page: Page, name: string, tab?: RegExp): P
     await page.waitForTimeout(200);
   }
   await options.first().waitFor({ state: "hidden", timeout: 10000 }).catch(() => undefined);
+}
+
+/** Flow serves the same image as `.../asb/<token>=s512-rw` (thumbnail), `=s1600-rw`, ...: the token is the identity. */
+export const assetToken = (src: string): string => src.split("=")[0] ?? src;
+
+/**
+ * Pick an asset in the (already open) picker by the image it shows rather than by its title. Titles are
+ * auto-generated and often duplicated ("Ceramic teapot on wooden table" twice); the thumbnail token of the
+ * option equals the token of the project grid tile, so it identifies exactly one asset. The list is virtual,
+ * so scroll it until the option appears.
+ */
+export async function pickAssetBySrc(page: Page, tileSrc: string): Promise<void> {
+  const options = page.locator(`${PICKER} [role=option]`);
+  await options.first().waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
+  const token = assetToken(tileSrc);
+  let marked = false;
+  for (let attempt = 0; attempt < 12 && !marked; attempt += 1) {
+    marked = await page.evaluate((t) => {
+      document.querySelectorAll("[data-gflow-asset]").forEach((e) => e.removeAttribute("data-gflow-asset"));
+      const hit = [...document.querySelectorAll(".cdk-overlay-container [role=option]")].find(
+        (o) => ((o.querySelector("img") as HTMLImageElement | null)?.src ?? "").split("=")[0] === t
+      );
+      hit?.setAttribute("data-gflow-asset", "1");
+      return Boolean(hit);
+    }, token);
+    if (marked) break;
+    // Not rendered yet: scroll every scrollable region inside the picker one page and look again.
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll(".cdk-overlay-container *")) {
+        if (!/(auto|scroll)/.test(getComputedStyle(el).overflowY) || el.scrollHeight <= el.clientHeight + 4) continue;
+        el.scrollTop = el.scrollTop + el.clientHeight;
+      }
+    });
+    await page.waitForTimeout(400);
+  }
+  if (!marked) {
+    await dismissOpenLayers(page);
+    throw new GenerationFailedError("That image was not found in Flow's asset picker (it may be in the trash or not synced yet).");
+  }
+  await page.locator('[data-gflow-asset="1"]').first().click();
+  await page.evaluate(() => document.querySelectorAll("[data-gflow-asset]").forEach((e) => e.removeAttribute("data-gflow-asset")));
+  await finishPick(page, options);
 }
 
 // Open the media picker from `triggerText` and pick an existing project asset by title.
