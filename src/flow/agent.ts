@@ -10,7 +10,7 @@ import type {
   AgentAutomation, AgentInstructionInput, AgentInstructionSummary,
   AgentSettingsInput, FlowArtifact, FlowJobResult, RunAgentInput
 } from "./types.js";
-import { addFromProject, navigateToProject, pickOption, pickOptionInSection, projectSubUrl, selectModelOption } from "./ui.js";
+import { addFromProject, enterText, navigateToProject, pickOption, pickOptionInSection, projectSubUrl, selectModelOption } from "./ui.js";
 
 const RATIO_ICON: Record<string, string> = {
   "16:9": "crop_16_9", "9:16": "crop_9_16", "4:3": "crop_landscape", "1:1": "crop_square", "3:4": "crop_portrait"
@@ -103,7 +103,7 @@ export class AgentPage implements AgentAutomation {
     await box.click();
     await box.press("ControlOrMeta+a").catch(() => undefined);
     await box.press("Backspace").catch(() => undefined);
-    await box.pressSequentially(input.prompt, { delay: 8 });
+    await enterText(this.page, box, input.prompt);
 
     const before = await snapshotKeys(this.page, undefined, { allowData: true });
     await locators.submitButton.first().click();

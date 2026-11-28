@@ -11,12 +11,12 @@ import {
 } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { clickTileMenuItem, downloadFromTile, downloadResult, openTileMenu, tileForMedia, type DownloadQuality } from "./download.js";
-import { findMediaSrc, mediaIdForSrc, mediaKey, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
+import { type MediaSnapshot, findMediaSrc, mediaIdForSrc, mediaKey, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
 import type { GFlowJob } from "../jobs/schema.js";
 import type { DownloadedFile, FlowAutomation, FlowAutomationRunInput, FlowJobResult, UploadedFile } from "./types.js";
 import { flowLocators } from "./locators.js";
 import { GFlowError, UiContractError } from "../errors.js";
-import { assetToken, dismissOpenLayers, pickAssetByName, pickAssetBySrc, setVideoLength, uploadViaPicker, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
+import { assetToken, enterText, dismissOpenLayers, pickAssetByName, pickAssetBySrc, setVideoLength, uploadViaPicker, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
 
 // Flow's canonical home. It used to live at labs.google/fx/tools/flow, which still redirects here.
 export const FLOW_URL = "https://flow.google.com";
@@ -446,7 +446,7 @@ export class FlowPage implements FlowAutomation {
     // key events, then type so the contenteditable's framework registers the input.
     await box.press("ControlOrMeta+a").catch(() => undefined);
     await box.press("Backspace").catch(() => undefined);
-    await box.pressSequentially(prompt, { delay: 8 });
+    await enterText(this.page, box, prompt);
   }
 
   private async submit(): Promise<void> {
@@ -464,7 +464,7 @@ export class FlowPage implements FlowAutomation {
     });
   }
 
-  private async waitForResults(before: Set<string>, expected: number, timeoutMs: number, type: "image" | "video"): Promise<string[]> {
+  private async waitForResults(before: MediaSnapshot, expected: number, timeoutMs: number, type: "image" | "video"): Promise<string[]> {
     const locators = flowLocators(this.page);
     const deadline = Date.now() + timeoutMs;
 

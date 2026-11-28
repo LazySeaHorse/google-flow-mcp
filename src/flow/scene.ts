@@ -10,7 +10,7 @@ import {
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { flowLocators } from "./locators.js";
 import type { ExtendSceneInput, ExtendSceneResult, SceneAutomation, SceneSummary } from "./types.js";
-import { dismissOpenLayers, flowBase, resolveExistingProject } from "./ui.js";
+import { dismissOpenLayers, enterText, flowBase, resolveExistingProject } from "./ui.js";
 
 // All selectors below were verified against the live scenebuilder UI:
 // - A video card on the project page links to /project/<id>/edit/<tileId>; opening it
@@ -203,7 +203,7 @@ export class ScenePage implements SceneAutomation {
     });
     await box.press("ControlOrMeta+a").catch(() => undefined);
     await box.press("Backspace").catch(() => undefined);
-    await box.pressSequentially(prompt, { delay: 8 });
+    await enterText(this.page, box, prompt);
 
     const submit = this.page.locator("button").filter({ hasText: /arrow_forward/ }).first();
     const enabledDeadline = Date.now() + 15000;

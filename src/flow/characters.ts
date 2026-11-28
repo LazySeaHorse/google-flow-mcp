@@ -4,9 +4,9 @@ import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError, UiContractError } from "../errors.js";
 import type { CharacterAutomation, CharacterResult, CharacterSummary, CreateCharacterInput } from "./types.js";
-import { addFromProject, navigateToProject, pickModel, projectSubUrl, uploadMedia } from "./ui.js";
+import { addFromProject, enterText, navigateToProject, pickModel, projectSubUrl, uploadMedia } from "./ui.js";
 import { flowLocators } from "./locators.js";
-import { newResultSrcs, snapshotKeys } from "./media.js";
+import { type MediaSnapshot, newResultSrcs, snapshotKeys } from "./media.js";
 
 const PRESET_LABEL: Record<NonNullable<CreateCharacterInput["preset"]>, RegExp> = {
   familiar: /The Familiar/i,
@@ -39,7 +39,7 @@ export class CharacterPage implements CharacterAutomation {
     await box.click();
     await box.press("ControlOrMeta+a").catch(() => undefined);
     await box.press("Backspace").catch(() => undefined);
-    await box.pressSequentially(input.prompt, { delay: 8 });
+    await enterText(this.page, box, input.prompt);
 
     await this.assertNotBlocked();
     const before = await snapshotKeys(this.page);
@@ -173,7 +173,7 @@ export class CharacterPage implements CharacterAutomation {
     }
   }
 
-  private async waitForNewCharacter(before: Set<string>, timeoutMs: number): Promise<string | undefined> {
+  private async waitForNewCharacter(before: MediaSnapshot, timeoutMs: number): Promise<string | undefined> {
     const deadline = Date.now() + timeoutMs;
     const locators = flowLocators(this.page);
     while (Date.now() < deadline) {

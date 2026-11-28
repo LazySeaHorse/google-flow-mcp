@@ -44,20 +44,90 @@ export async function readMediaRefs(page: Page, opts: { allowData?: boolean } = 
 export const mediaKey = (r: { id?: string; src: string }): string => r.id ?? r.src;
 
 /**
- * Identities of everything currently rendered. Jobs snapshot this before submitting and then look for keys that
- * were not there. Keying by src is not enough: Flow swaps an existing tile's src when the grid re-renders
- * (new tile pushes it into another row, a different size variant loads...), which made an old image look like a
- * brand-new result and ended a job seconds after submitting.
+ * What a project held before a job submitted. Jobs then look for media that are not in it.
+ *
+ * Flow's grid is virtualised: a project with 120 images renders about 30 of them. A snapshot of only what is
+ * rendered misses the other 90, and when the grid shifts after submit those old images get drawn and look like
+ * brand-new results. That returned a years-old "Japan" flyer as the result of a "Belgrade" prompt. So the
+ * snapshot scrolls the whole grid first (`complete`). If that is not possible in time, `top` (the newest tile,
+ * which Flow lists first) is a fallback guard: only media drawn above it can be new.
  */
-export async function snapshotKeys(page: Page, type?: "image" | "video", opts: { allowData?: boolean } = {}): Promise<Set<string>> {
-  const refs = await readMediaRefs(page, opts);
-  return new Set(refs.filter((r) => !type || r.type === type).map(mediaKey));
+export interface MediaSnapshot {
+  keys: Set<string>;
+  complete: boolean;
+  /** Key of the first (newest) rendered tile before the job, if any. */
+  top?: string;
+  has(key: string): boolean;
+}
+
+const makeSnapshot = (keys: Set<string>, complete: boolean, top?: string): MediaSnapshot => ({
+  keys,
+  complete,
+  top,
+  has: (key) => keys.has(key)
+});
+
+/** Move every scroll container one step (or to the top) and say whether all of them are at their end. */
+const scrollGrid = (page: Page, mode: "top" | "step"): Promise<boolean> =>
+  page.evaluate((m) => {
+    let allAtEnd = true;
+    for (const el of document.querySelectorAll("*")) {
+      if (!/(auto|scroll)/.test(getComputedStyle(el).overflowY) || el.scrollHeight <= el.clientHeight + 4) continue;
+      if (m === "top") el.scrollTop = 0;
+      else {
+        el.scrollTop += Math.round(el.clientHeight * 0.8);
+        if (el.scrollTop + el.clientHeight < el.scrollHeight - 4) allAtEnd = false;
+      }
+    }
+    return allAtEnd;
+  }, mode);
+
+/**
+ * Identities of everything in the project, found by scrolling the whole grid (see MediaSnapshot). Leaves the
+ * grid scrolled back to the top. Bounded by `budgetMs`; a huge project returns `complete: false`.
+ */
+export async function snapshotKeys(
+  page: Page,
+  type?: "image" | "video",
+  opts: { allowData?: boolean; budgetMs?: number } = {}
+): Promise<MediaSnapshot> {
+  const keys = new Set<string>();
+  const harvest = async (): Promise<string | undefined> => {
+    let first: string | undefined;
+    for (const r of await readMediaRefs(page, opts)) {
+      if (type && r.type !== type) continue;
+      first ??= mediaKey(r);
+      keys.add(mediaKey(r));
+    }
+    return first;
+  };
+  await scrollGrid(page, "top");
+  await page.waitForTimeout(patient(400));
+  const top = await harvest();
+  const deadline = Date.now() + (opts.budgetMs ?? patient(30000));
+  let complete = false;
+  let stable = 0;
+  let last = -1;
+  while (Date.now() < deadline) {
+    const atEnd = await scrollGrid(page, "step");
+    await page.waitForTimeout(patient(350));
+    await harvest();
+    stable = atEnd && keys.size === last ? stable + 1 : 0;
+    last = keys.size;
+    if (stable >= 2) {
+      complete = true;
+      break;
+    }
+  }
+  await scrollGrid(page, "top");
+  await page.waitForTimeout(patient(300));
+  return makeSnapshot(keys, complete, top);
 }
 
 /** Srcs of results whose identity is not in `before`, one per identity, in DOM order. */
 export async function newResultSrcs(
   page: Page,
-  before: Set<string>,
+  before: MediaSnapshot,
   type?: "image" | "video",
   opts: { allowData?: boolean } = {}
 ): Promise<string[]> {
@@ -65,7 +135,11 @@ export async function newResultSrcs(
   const seen = new Set<string>();
   for (const r of await readMediaRefs(page, opts)) {
     const key = mediaKey(r);
-    if ((type && r.type !== type) || before.has(key) || seen.has(key)) continue;
+    if (type && r.type !== type) continue;
+    // Without a full snapshot, anything drawn at or below the old newest tile is an old image that was merely
+    // off-screen before. New results are listed above it.
+    if (!before.complete && before.top !== undefined && key === before.top) break;
+    if (before.has(key) || seen.has(key)) continue;
     seen.add(key);
     out.push(r.src);
   }

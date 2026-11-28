@@ -4,10 +4,10 @@ import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { downloadResult } from "./download.js";
-import { findMediaSrc, lookupMedia, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
+import { type MediaSnapshot, findMediaSrc, lookupMedia, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
 import { flowLocators } from "./locators.js";
 import type { EditAutomation, EditMediaInput, EditMediaResult, FlowArtifact, ProjectMedia } from "./types.js";
-import { addFromProject, projectSubUrl, resolveExistingProject, uploadMedia } from "./ui.js";
+import { addFromProject, enterText, projectSubUrl, resolveExistingProject, uploadMedia } from "./ui.js";
 
 // Reads every Flow-hosted image/video currently rendered on the page (ids come from the media URL).
 // Exported so callers that control scrolling themselves (e.g. the MCP server) can reuse the exact scrape.
@@ -56,7 +56,7 @@ export class EditPage implements EditAutomation {
     await editBox.click();
     await editBox.press("ControlOrMeta+a").catch(() => undefined);
     await editBox.press("Backspace").catch(() => undefined);
-    await editBox.pressSequentially(input.prompt, { delay: 8 });
+    await enterText(this.page, editBox, input.prompt);
 
     const locators = flowLocators(this.page);
     const before = await snapshotKeys(this.page);
@@ -113,7 +113,7 @@ export class EditPage implements EditAutomation {
   }
 
   private async waitForResults(
-    before: Set<string>,
+    before: MediaSnapshot,
     timeoutMs: number,
     locators: ReturnType<typeof flowLocators>
   ): Promise<string[]> {

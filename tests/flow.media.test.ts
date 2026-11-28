@@ -46,6 +46,62 @@ describe("media helpers", () => {
     });
   });
 
+  // Flow draws only the tiles near the scroll position. 40 old images, newest first, 100px each, 5 visible.
+  const VIRTUAL_GRID = `
+    <div id="grid" style="height:300px;overflow-y:auto;position:relative"><div id="spacer"></div></div>
+    <script>
+      const ids = Array.from({ length: 40 }, (_, i) => "old-" + i);
+      const grid = document.getElementById("grid");
+      const spacer = document.getElementById("spacer");
+      function render() {
+        spacer.style.height = ids.length * 100 + "px";
+        const from = Math.floor(grid.scrollTop / 100);
+        spacer.innerHTML = "";
+        for (let i = from; i < Math.min(ids.length, from + 5); i++) {
+          const img = document.createElement("img");
+          img.setAttribute("data-media-id", ids[i]);
+          img.src = "https://x.test/asb/" + ids[i];
+          img.style.cssText = "position:absolute;left:0;height:100px;top:" + i * 100 + "px";
+          spacer.appendChild(img);
+        }
+      }
+      grid.addEventListener("scroll", render);
+      window.addNew = () => { ids.unshift("new-1"); render(); };
+      render();
+    </script>`;
+
+  it("a snapshot covers the whole virtualised grid, so old tiles drawn later are not taken as new results", async () => {
+    await withPage(VIRTUAL_GRID, async (page) => {
+      const before = await snapshotKeys(page, "image");
+      expect(before.complete).toBe(true);
+      expect(before.keys.size).toBe(40);
+      // Job submitted: Flow adds the new tile on top, and the grid happens to be drawn further down.
+      await page.evaluate(() => {
+        (window as unknown as { addNew: () => void }).addNew();
+        (document.getElementById("grid") as HTMLElement).scrollTop = 1500;
+      });
+      await page.waitForTimeout(150);
+      expect(await newResultSrcs(page, before, "image")).toEqual([]);
+      await page.evaluate(() => ((document.getElementById("grid") as HTMLElement).scrollTop = 0));
+      await page.waitForTimeout(150);
+      expect(await newResultSrcs(page, before, "image")).toEqual(["https://x.test/asb/new-1"]);
+    });
+  });
+
+  it("with only a partial snapshot, tiles at or below the old newest tile are never new", async () => {
+    await withPage(VIRTUAL_GRID, async (page) => {
+      const before = await snapshotKeys(page, "image", { budgetMs: 1 });
+      expect(before.complete).toBe(false);
+      expect(before.top).toBe("old-0");
+      await page.evaluate(() => {
+        (window as unknown as { addNew: () => void }).addNew();
+        (document.getElementById("grid") as HTMLElement).scrollTop = 0;
+      });
+      await page.waitForTimeout(150);
+      expect(await newResultSrcs(page, before, "image")).toEqual(["https://x.test/asb/new-1"]);
+    });
+  });
+
   it("findMediaSrc waits for a tile that renders late", async () => {
     await withPage("<div id='grid'></div>", async (page) => {
       await page.evaluate((id) => {

@@ -593,3 +593,34 @@ export async function confirmPicker(page: Page, dialog: Locator): Promise<void> 
   await confirm.click();
   await dialog.waitFor({ state: "hidden", timeout: patient(10000) });
 }
+
+/**
+ * Put `text` into a prompt box (rich-text editor or textarea) that already has focus, and check that it landed.
+ *
+ * Typing key by key (`pressSequentially`) had two faults. A newline key press does nothing in Flow's editor, so
+ * every line break was dropped and "a\nb" became "ab": a prompt made of one instruction per line turned into one
+ * run-on line. And at 8 ms a key, a 2,000-character prompt needed 16 s and hit the 20 s step timeout. Inserting
+ * the whole text at once keeps line breaks (as paragraphs) and takes a few milliseconds. If the editor does not
+ * take it, fall back to typing line by line with Shift+Enter, with a timeout that grows with the text.
+ */
+export async function enterText(page: Page, box: Locator, text: string): Promise<void> {
+  const squash = (t: string): string => t.replace(/\s+/g, "");
+  const read = (): Promise<string> =>
+    box.evaluate((el) => (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement ? el.value : (el as HTMLElement).innerText ?? ""));
+  const want = squash(text);
+
+  await page.keyboard.insertText(text);
+  await page.waitForTimeout(patient(150));
+  if (squash(await read().catch(() => "")) === want) return;
+
+  await box.press("ControlOrMeta+a").catch(() => undefined);
+  await box.press("Backspace").catch(() => undefined);
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    if (i > 0) await box.press("Shift+Enter");
+    if (lines[i]) await box.pressSequentially(lines[i], { delay: 8, timeout: patient(20000) + lines[i].length * 20 });
+  }
+  if (squash(await read().catch(() => "")) !== want) {
+    throw new UiContractError("the prompt text did not land in Flow's prompt box intact");
+  }
+}

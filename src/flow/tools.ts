@@ -2,7 +2,7 @@ import { patient } from "./patience.js";
 import type { Page } from "playwright";
 import { GenerationBlockedError } from "../errors.js";
 import type { CreateToolInput, ToolAutomation, ToolResult, ToolSummary } from "./types.js";
-import { navigateToProject, projectSubUrl } from "./ui.js";
+import { enterText, navigateToProject, projectSubUrl } from "./ui.js";
 
 const TOOL_PRESET_LABEL: Record<NonNullable<CreateToolInput["preset"]>, RegExp> = {
   "image-filter": /Image Filter/i,
@@ -25,7 +25,7 @@ export class ToolPage implements ToolAutomation {
       await this.page.waitForTimeout(patient(300));
     }
     await prompt.click();
-    await prompt.pressSequentially(input.prompt, { delay: 8 });
+    await enterText(this.page, prompt, input.prompt);
 
     if (await this.page.getByText(/can.?t help with|violates|content policy/i).first().isVisible().catch(() => false)) {
       throw new GenerationBlockedError("Flow blocked this tool description.");
