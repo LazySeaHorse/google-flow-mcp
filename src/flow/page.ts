@@ -226,6 +226,9 @@ export class FlowPage implements FlowAutomation {
       if (got.mode && got.mode !== wantMode) bad.push(`mode ${wantMode} (Flow has ${got.mode})`);
       if (job.ratio && got.ratio && got.ratio !== job.ratio) bad.push(`ratio ${job.ratio} (Flow has ${got.ratio})`);
       if (got.outputs !== undefined && got.outputs !== job.outputs) bad.push(`outputs x${job.outputs} (Flow has x${got.outputs})`);
+      if (job.type === "video" && job.duration && got.duration !== undefined && got.duration !== job.duration) {
+        bad.push(`duration ${job.duration}s (Flow offers no choice here; it uses ${got.duration}s)`);
+      }
       return bad;
     };
     let bad = await check();
@@ -233,6 +236,7 @@ export class FlowPage implements FlowAutomation {
       await pickOption(this.page, wantMode === "video" ? /Video$/ : /Image$/);
       if (job.ratio && RATIO_ICON[job.ratio]) await pickOption(this.page, new RegExp(`^${RATIO_ICON[job.ratio]}`));
       await pickOption(this.page, outputsPattern);
+      if (job.type === "video" && job.duration) await pickOption(this.page, new RegExp(`^${job.duration}s$`));
       bad = await check();
     }
     if (bad.length > 0) {

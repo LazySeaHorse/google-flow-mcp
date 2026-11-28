@@ -176,7 +176,8 @@ async function harness(options: { visualTools?: boolean; project?: string | unde
       cost: "0 credits",
       models: mode === "image" ? ["Nano Banana Pro", "Nano Banana 2 Lite", "Nano Banana 2.1"] : ["Veo 3.1 - Fast", "Veo 3.1 - Quality"],
       ratios: mode === "image" ? ["16:9", "4:3", "1:1", "3:4", "9:16"] : ["16:9", "9:16"],
-      durations: mode === "video" ? ["4s", "6s", "8s"] : []
+      duration: mode === "video" ? 8 : undefined,
+      durations: []
     }),
     screenshot: async () => sharp({ create: { width: 1280, height: 800, channels: 3, background: "#336699" } }).png().toBuffer(),
     close: async () => undefined
@@ -391,7 +392,8 @@ describe("settings", () => {
     const h = await harness();
     const set = await h.call("settings", { set: "video veo fast 8s x1" });
     expect(set.text).toContain("defaults(video): Veo 3.1 - Fast x1 8s");
-    expect(set.text).toContain("durations: 4s 6s 8s");
+    expect(set.text).toContain("video · Veo 3.1 - Fast · 16:9 · x2 · 8s");
+    expect(set.text).not.toContain("durations:");
     expect((await h.call("settings")).text).toContain("defaults(image): none");
 
     await runToCompletion(h, "generate_video", { prompt: "slow dolly" });
@@ -410,6 +412,10 @@ describe("settings", () => {
     expect(ambiguous.text).toContain("ambiguous");
 
     expect((await h.call("settings", { set: "image 8s" })).text).toContain("only applies to video");
+    const fixed = await h.call("settings", { set: "video 4s" });
+    expect(fixed.isError).toBe(true);
+    expect(fixed.text).toContain("no duration choice");
+    expect(fixed.text).toContain("8s");
     expect((await h.call("settings", { set: "x9" })).text).toContain("x1–x4");
     expect((await h.call("settings")).text).toContain("defaults(image): none");
   });

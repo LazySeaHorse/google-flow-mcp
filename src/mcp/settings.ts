@@ -61,8 +61,12 @@ export function validateChanges(
   }
   if (out.duration !== undefined) {
     if (mode !== "video") return { error: "Duration (e.g. 8s) only applies to video." };
-    if (info.durations.length > 0 && !info.durations.includes(`${out.duration}s`)) {
-      return { error: `Duration ${out.duration}s is not offered. Options: ${info.durations.join(" ")}` };
+    if (info.durations.length > 0) {
+      if (!info.durations.includes(`${out.duration}s`)) {
+        return { error: `Duration ${out.duration}s is not offered. Options: ${info.durations.join(" ")}` };
+      }
+    } else if (info.duration !== undefined && info.duration !== out.duration) {
+      return { error: `Flow offers no duration choice for ${info.model ?? "this model"}; clips are ${info.duration}s.` };
     }
   }
   return { defaults: out };
@@ -77,7 +81,7 @@ const describe = (d: Defaults): string =>
 export function formatSettings(mode: Mode, info: SettingsInfo | undefined, defaults: Defaults): string {
   const lines: string[] = [];
   if (info) {
-    const live = [mode, info.model, info.ratio, info.outputs !== undefined ? `x${info.outputs}` : undefined, info.cost]
+    const live = [mode, info.model, info.ratio, info.outputs !== undefined ? `x${info.outputs}` : undefined, info.duration !== undefined ? `${info.duration}s` : undefined, info.cost]
       .filter((v): v is string => Boolean(v))
       .join(" · ");
     lines.push(`flow: ${live}`);

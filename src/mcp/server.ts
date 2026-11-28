@@ -232,7 +232,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         "Queue an image generation in Flow. Returns a job id immediately; poll get_job. Never put media aliases in the prompt.",
       inputSchema: {
         prompt: z.string().min(1),
-        model: z.string().optional().describe("e.g. Nano Banana 2, Nano Banana Pro, Imagen 4 (loose match)"),
+        model: z.string().optional().describe("Loose name; see settings() for the choices"),
         ratio: ratio.optional(),
         outputs: z.number().int().min(1).max(4).optional(),
         characters: z.array(z.string()).optional().describe("Saved character names to reference"),
@@ -276,9 +276,9 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         "Queue a video generation in Flow. Returns a job id immediately; poll get_job (videos can take many minutes). start_frame/end_frame accept a media alias or a file path.",
       inputSchema: {
         prompt: z.string().min(1),
-        model: z.string().optional().describe("e.g. Omni Flash, Veo 3.1 - Fast (loose match)"),
+        model: z.string().optional().describe("Loose name; see settings(set=\"video\") for the choices"),
         ratio: z.enum(["16:9", "9:16"]).optional(),
-        duration: z.number().int().min(1).max(30).optional().describe("Seconds (Flow offers 4, 6, 8, 10)"),
+        duration: z.number().int().min(1).max(30).optional().describe("Seconds; only if the model offers a choice (settings shows the fixed length)"),
         outputs: z.number().int().min(1).max(4).optional(),
         start_frame: z.string().optional(),
         end_frame: z.string().optional(),

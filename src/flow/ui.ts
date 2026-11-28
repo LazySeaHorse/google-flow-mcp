@@ -43,6 +43,8 @@ export interface PopoverSettings {
   ratio?: string;
   outputs?: number;
   model?: string;
+  /** Video only: the clip length shown on the settings pill ("Video · 720p · 8s"). Not selectable in current Flow. */
+  duration?: number;
 }
 
 // Read the current generation settings back out of the OPEN settings popover. Flow's controls are
@@ -60,7 +62,7 @@ export async function readPopoverSettings(page: Page): Promise<PopoverSettings> 
     const texts = [...document.querySelectorAll("[role=radio]")]
       .filter((e) => visible(e) && on(e))
       .map((e) => ((e as HTMLElement).innerText || e.textContent || "").replace(/\s+/g, " ").trim());
-    const out: { mode?: "image" | "video"; ratio?: string; outputs?: number; model?: string } = {};
+    const out: { mode?: "image" | "video"; ratio?: string; outputs?: number; model?: string; duration?: number } = {};
     for (const t of texts) {
       if (/\bVideo$/i.test(t)) out.mode = "video";
       else if (/\bImage$/i.test(t)) out.mode = "image";
@@ -69,6 +71,9 @@ export async function readPopoverSettings(page: Page): Promise<PopoverSettings> 
       const n = t.match(/^(?:x(\d)|(\d)x)$/);
       if (n) out.outputs = Number(n[1] ?? n[2]);
     }
+    const pill = document.querySelector('button[aria-label="Settings trigger"]') as HTMLElement | null;
+    const secs = (pill?.innerText || "").match(/\b(\d+)s\b/);
+    if (out.mode === "video" && secs) out.duration = Number(secs[1]);
     const model = [...document.querySelectorAll("button")].find((b) => visible(b) && /arrow_drop_down/.test(b.textContent || ""));
     if (model) out.model = (model.textContent || "").replace(/arrow_drop_down/, "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
     return out;
@@ -89,7 +94,8 @@ async function tagModelItems(page: Page): Promise<string[]> {
     let items = [...document.querySelectorAll(sel)].filter(visible);
     if (items.length === 0) items = [...document.querySelectorAll("button,li")].filter(visible);
     items.forEach((e, i) => e.setAttribute("data-gflow-model", String(i)));
-    return items.map((e) => ((e as HTMLElement).innerText || e.textContent || "").replace(/\s+/g, " ").trim());
+    // First line only: Flow puts badges such as "Leaving Dec 5" on a second line of the same item.
+    return items.map((e) => (((e as HTMLElement).innerText || e.textContent || "").split("\n")[0] ?? "").replace(/\s+/g, " ").trim());
   }, MENU_ITEMS);
 }
 
