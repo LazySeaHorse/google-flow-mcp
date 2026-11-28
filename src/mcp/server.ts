@@ -679,14 +679,19 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           const projectId = await requireProject();
           const refs = Array.isArray(args.media) ? args.media : [args.media];
 
-          const resolved = refs.map((ref) => {
+          // Unknown aliases are still an error, but media without a local file (made by hand in Flow) is skipped
+          // and reported, so one such alias does not cost the agent the whole batch.
+          const skipped: string[] = [];
+          const resolved: Array<{ alias: string; path: string; type: "image" | "video" | "scene" }> = [];
+          for (const ref of refs) {
             const uuid = registry.resolve(projectId, ref);
             const info = catalog.get(projectId, uuid);
-            if (!info?.path || !existsSync(info.path)) {
-              throw new GFlowError("NO_LOCAL_FILE", `"${ref}" has no downloaded file to view (not generated through this server).`);
-            }
-            return { alias: registry.peekAlias(projectId, uuid) ?? ref, path: info.path, type: info.type };
-          });
+            if (!info?.path || !existsSync(info.path)) skipped.push(ref);
+            else resolved.push({ alias: registry.peekAlias(projectId, uuid) ?? ref, path: info.path, type: info.type });
+          }
+          if (resolved.length === 0) {
+            throw new GFlowError("NO_LOCAL_FILE", `${skipped.map((s) => `"${s}"`).join(", ")}: no downloaded file to view (not generated through this server).`);
+          }
 
           let jpeg: Buffer;
           let caption: string;
@@ -708,6 +713,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
             jpeg = await contactSheet(tiles, args.max_dim);
             caption = resolved.map((item, i) => `${i + 1}=${item.alias}`).join(" ");
           }
+          if (skipped.length > 0) caption += ` · skipped (no local file): ${skipped.join(", ")}`;
           return {
             content: [
               { type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" },

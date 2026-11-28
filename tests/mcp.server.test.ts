@@ -628,6 +628,18 @@ describe("visual tools (opt-in)", () => {
     expect(res.text).toContain("NO_LOCAL_FILE");
   });
 
+  it("skips aliases without a local file in a batch and says so", async () => {
+    const h = await harness();
+    await runToCompletion(h, "generate_image", { prompt: "mine" }); // alpha, downloaded (media id U(100))
+    h.state.scan = { complete: true, media: [{ id: U(100), type: "image", src: "a" }, { id: U(1), type: "image", src: "s" }] };
+    await h.call("list", { refresh: true }); // bravo: made by hand, no file
+    const res = await h.call("view_media", { media: ["alpha", "bravo"], max_dim: 300 });
+    expect(res.isError, res.text).toBe(false);
+    const content = res.raw.content as Array<{ type: string; text?: string }>;
+    expect(content.filter((c) => c.type === "image")).toHaveLength(1);
+    expect(content.find((c) => c.type === "text")?.text).toBe("alpha · skipped (no local file): bravo");
+  });
+
   it("screenshot returns a downscaled JPEG", async () => {
     const h = await harness();
     const res = await h.call("screenshot", { max_dim: 320 });
