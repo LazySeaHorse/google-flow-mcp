@@ -269,7 +269,7 @@ describe("generation lifecycle", () => {
   it("queues, completes, aliases the result, and renames files to <alias>.<ext>", async () => {
     const h = await harness();
     const queued = await h.call("generate_image", { prompt: "a quiet harbor at dawn", ratio: "16:9" });
-    expect(queued.text).toBe("j1 queued (image)");
+    expect(queued.text).toBe("j1 queued (image, x1 each)");
 
     const done = await h.call("get_job", { job: "j1", wait: 20 });
     const [header, line] = done.text.split("\n");
@@ -287,7 +287,7 @@ describe("generation lifecycle", () => {
   it("queues a list of prompts in one call and get_job waits on all of them", async () => {
     const h = await harness();
     const queued = await h.call("generate_image", { prompt: ["a red kite", "a blue kite", "a green kite"], ratio: "1:1" });
-    expect(queued.text).toBe("j1,j2,j3 queued (image)");
+    expect(queued.text).toBe("j1,j2,j3 queued (image, x1 each)");
 
     const done = await h.call("get_job", { job: "j1,j2,j3", wait: 30 });
     const lines = done.text.split("\n");
@@ -455,8 +455,8 @@ describe("generation lifecycle", () => {
 
     const first = await h.call("generate_image", { prompt: "one" });
     const second = await h.call("generate_image", { prompt: "two" });
-    expect(first.text).toBe("j1 queued (image)");
-    expect(second.text).toBe("j2 queued (image), 1 ahead");
+    expect(first.text).toBe("j1 queued (image, x1 each)");
+    expect(second.text).toBe("j2 queued (image, x1 each), 1 ahead");
     await new Promise((r) => setTimeout(r, 20));
     expect(h.state.runCalls).toHaveLength(1);
 

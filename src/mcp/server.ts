@@ -228,10 +228,10 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     return { items };
   }
 
-  function queuedMessage(input: JobRecord | JobRecord[]): string {
+  function queuedMessage(input: JobRecord | JobRecord[], outputs?: number): string {
     const records = Array.isArray(input) ? input : [input];
     const ahead = queue.pending - records.length;
-    let message = `${records.map((r) => r.id).join(",")} queued (${records[0].kind})${ahead > 0 ? `, ${ahead} ahead` : ""}`;
+    let message = `${records.map((r) => r.id).join(",")} queued (${records[0].kind}${outputs !== undefined ? `, x${outputs} each` : ""})${ahead > 0 ? `, ${ahead} ahead` : ""}`;
     if (queue.haltReason) message += `\nqueue halted (${queue.haltReason}): fix the cause, then call resume_queue and resubmit.`;
     return message;
   }
@@ -277,7 +277,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         prompt: z.union([z.string().min(1), z.array(z.string().min(1)).min(1).max(12)]),
         model: z.string().optional().describe("Loose name; see settings() for the choices"),
         ratio: ratio.optional(),
-        outputs: z.number().int().min(1).max(4).optional(),
+        outputs: z.number().int().min(1).max(4).optional().describe("Images per prompt. Default 1. Raise it only when the user asks for more"),
         thinking: z.enum(["low", "medium", "high"]).optional().describe("Thinking level, for models that have one (paid plans)"),
         characters: z.array(z.string()).optional().describe("Saved character names to reference"),
         refs: z.array(z.string()).max(10).optional().describe("Reference images: aliases of project images, or local file paths (uploaded first)"),
@@ -329,7 +329,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
             return result.notes?.length ? { ...out, note: result.notes.join("; ") } : out;
           });
         });
-        return text(queuedMessage(records));
+        return text(queuedMessage(records, args.outputs ?? d.outputs ?? 1));
       })
   );
 
@@ -345,7 +345,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         ratio: z.enum(["16:9", "9:16"]).optional(),
         duration: z.number().int().min(1).max(30).optional().describe("Seconds, within the range settings shows (paid plans: 3-15; free: fixed)"),
         resolution: z.string().regex(/^\d{3,4}p$/).optional().describe("e.g. 720p; see settings"),
-        outputs: z.number().int().min(1).max(4).optional(),
+        outputs: z.number().int().min(1).max(4).optional().describe("Images per prompt. Default 1. Raise it only when the user asks for more"),
         start_frame: z.string().optional(),
         end_frame: z.string().optional(),
         characters: z.array(z.string()).optional().describe("Saved character names to reference"),
@@ -390,7 +390,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           });
           return result.notes?.length ? { ...out, note: result.notes.join("; ") } : out;
         });
-        return text(queuedMessage(record));
+        return text(queuedMessage(record, args.outputs ?? defaults.video.outputs ?? 1));
       })
   );
 
@@ -673,8 +673,8 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
     {
       title: "Generation settings",
       description:
-        'Show or set generation defaults with a terse string, order-free: mode (image|video), model words, ratio (16:9), count (x2), duration (8s), or "reset". ' +
-        'E.g. "image pro 1:1 x2", "video veo fast 8s". Bare "video" just lists that mode\'s options. Defaults apply to generate_* calls that omit the value.',
+        'Show or set generation defaults with a terse string, order-free: mode (image|video), model words, ratio (16:9), count (x1 is the default; use x2+ only when the user asks), duration (8s), or "reset". ' +
+        'E.g. "image pro 1:1", "video veo fast 8s". Bare "video" just lists that mode\'s options. Defaults apply to generate_* calls that omit the value.',
       inputSchema: { set: z.string().optional() },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
     },

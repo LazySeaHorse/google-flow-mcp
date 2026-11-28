@@ -9,7 +9,7 @@ The agent does not look at the screen. It looks at an image only when you ask fo
 ## What the tool can do
 
 - Make one image, or many images in one command.
-- Change settings with one short text, for example `image pro 1:1 x2`.
+- Change settings with one short text, for example `image pro 1:1`.
 - Use existing images, local files, or saved characters as references.
 - Upload local images to a Flow project.
 - Edit an image.

@@ -22,7 +22,7 @@ Use the same `GFLOW_HOME` for `auth login` and the server.
 
 1. `project(set="<id or part of name>")` — pick the Flow project. Never created implicitly.
 2. `settings()` — one line of Flow's live selection plus the valid **models / ratios** and the credit cost.
-   Set defaults once with a terse, order-free string, e.g. `settings(set="image pro 1:1 x2")`,
+   Set defaults once with a terse, order-free string, e.g. `settings(set="image pro 1:1")`,
    `settings(set="video veo fast")`, `settings(set="reset")`. Unknown or ambiguous names are rejected with the real options.
 3. `generate_image(prompt=[...])` — a list queues one job per prompt (max 12) with the same settings. Returns `j1,j2,j3`.
 4. `get_job(job="j1,j2,j3", wait=55)` — blocks up to 55 s for all of them; call again until done.
@@ -40,6 +40,7 @@ Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
 - Default to text. Look at pixels only when the user asks or you must verify:
   `view_media(media=[alias,...], max_dim=512)` returns **one contact sheet for up to 12 images**. Prefer one batched view over many single ones.
   `screenshot` is for debugging a stuck run.
+- One image per prompt (`x1`) is the default. Use `x2`+ only when the user asks for more. `queued (image, x1 each)` confirms the count; the `flow:` line in `settings` is Flow's own screen state, not what jobs use.
 - Prefer defaults via `settings` over repeating `model`/`ratio`/`outputs` on every call. Explicit arguments win.
 - `list(kind="media")` is cached and paginated; `refresh=true` rescans Flow (slow). `list(kind="characters")` and
   `scenes` use the browser, so they return `QUEUE_BUSY` while a job runs; wait for the jobs first.
