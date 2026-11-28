@@ -26,10 +26,13 @@ Use the same `GFLOW_HOME` for `auth login` and the server.
    `settings(set="video veo fast")`, `settings(set="reset")`. Unknown or ambiguous names are rejected with the real options.
 3. `generate_image(prompt=[...])` — a list queues one job per prompt (max 12) with the same settings. Returns `j1,j2,j3`.
 4. `get_job(job="j1,j2,j3", wait=55)` — blocks up to 55 s for all of them; call again until done.
-   Each result is `alias  type  path`. No `job` = every job.
+   Each result is `alias  type  WxH  path`: the size shows the real aspect ratio, so check it instead of viewing the image.
+   No `job` = the latest 6 jobs.
 
 Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
-`edit_media(media="ledger", prompt="make it night")`, `extend_scene`, `view_media`, `list`.
+`edit_media(media="ledger", prompt="make it night")`, `extend_scene`, `view_media`, `download`, `list`.
+`download(media=[alias,...])` saves images that have no local file (made by hand in Flow, or missed by a job);
+`upscale="2k"` also saves `<alias>-2k`.
 
 ## Token rules
 
@@ -38,8 +41,15 @@ Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
   `view_media(media=[alias,...], max_dim=512)` returns **one contact sheet for up to 12 images**. Prefer one batched view over many single ones.
   `screenshot` is for debugging a stuck run.
 - Prefer defaults via `settings` over repeating `model`/`ratio`/`outputs` on every call. Explicit arguments win.
-- `list(kind="media")` is cached and paginated; `refresh=true` rescans Flow (slow).
+- `list(kind="media")` is cached and paginated; `refresh=true` rescans Flow (slow). `list(kind="characters")` and
+  `scenes` use the browser, so they return `QUEUE_BUSY` while a job runs; wait for the jobs first.
 - Downloads are 1K by default; `upscale="2k"` gives 2752×1536 for 16:9. 4K needs a paid plan.
+
+## Slow connections
+
+The server measures how long Flow takes to load and waits longer for its UI when that is slow (it logs
+`slow connection ... waiting Nx longer`). Set `GFLOW_PATIENCE=3` (1 to 6) to force it. Jobs wait for results
+for 15 minutes (images) or 30 (video) either way.
 
 ## Cost and safety
 
@@ -50,6 +60,9 @@ Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
 - `RATE_LIMITED`, `LOGIN_REQUIRED`, `UI_CONTRACT` or no credits **halt the queue**. Tell the user, do not retry in a loop;
   after they fix it call `resume_queue` and resubmit skipped jobs.
 - A bad prompt (`GENERATION_BLOCKED`) fails only that job.
+- Every job starts from a fresh page, so references from an earlier job never leak into the next one.
+- `STALE_RESULT` means Flow handed back an image we already had: the job's own image was not captured. Run it again.
+- 4K is not on the Pro plan; asking for it saves 2K and the job result says so.
 
 ## Reference images (ingredients)
 

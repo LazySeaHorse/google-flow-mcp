@@ -1,3 +1,4 @@
+import { patient } from "./patience.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import type { BrowserContext, Download, Locator, Page } from "playwright";
@@ -61,7 +62,7 @@ export async function downloadResult(input: DownloadInput): Promise<DownloadOutp
   } finally {
     if (opened) {
       await input.page.keyboard.press("Escape").catch(() => undefined);
-      await input.page.waitForTimeout(500);
+      await input.page.waitForTimeout(patient(500));
     }
   }
 }
@@ -79,7 +80,7 @@ async function openViewerForResult(page: Page, src: string): Promise<boolean> {
   await page.locator('[data-gflow-open="1"]').first().click().catch(() => undefined);
   await page.evaluate(() => document.querySelector('[data-gflow-open="1"]')?.removeAttribute("data-gflow-open"));
   const dl = downloadButton(page);
-  return dl.waitFor({ state: "visible", timeout: 15000 }).then(() => true).catch(() => false);
+  return dl.waitFor({ state: "visible", timeout: patient(15000) }).then(() => true).catch(() => false);
 }
 
 // The viewer's primary Download control. For images it is a Radix menu trigger
@@ -97,7 +98,7 @@ async function downloadViaMenu(input: DownloadInput): Promise<DownloadOutput | u
   if (!hasMenu) {
     // Direct-download button (e.g. video): clicking it downloads the full asset immediately.
     const [download] = await Promise.all([
-      page.waitForEvent("download", { timeout: 180000 }),
+      page.waitForEvent("download", { timeout: patient(180000) }),
       btn.click()
     ]);
     return { ...(await saveDownload(input, download)), quality: "original" };
@@ -105,7 +106,7 @@ async function downloadViaMenu(input: DownloadInput): Promise<DownloadOutput | u
 
   // Tier menu (e.g. image): open it and pick the requested quality.
   await btn.click().catch(() => undefined);
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(patient(500));
 
   // Walk down from the requested tier: a tier behind a plan upgrade is greyed out in the menu, and failing after
   // the image was already generated would waste it. Save the best tier the plan allows and say so.
@@ -124,7 +125,7 @@ async function downloadViaMenu(input: DownloadInput): Promise<DownloadOutput | u
   }
   input = { ...input, quality: chosen };
   const [download] = await Promise.all([
-    page.waitForEvent("download", { timeout: 180000 }),
+    page.waitForEvent("download", { timeout: patient(180000) }),
     page.locator('[data-gflow-dl="1"]').first().click()
   ]);
   return saveDownload(input, download);
@@ -173,7 +174,7 @@ async function fallbackFetch(input: DownloadInput): Promise<DownloadOutput> {
     await writeFile(assetPath, bytes);
     return { assetPath, quality: "original" };
   }
-  const response = await context.request.get(src);
+  const response = await context.request.get(src, { timeout: patient(60000) });
   if (!response.ok()) throw new GenerationFailedError(`Failed to download a result (HTTP ${response.status()}).`);
   const contentType = response.headers()["content-type"];
   const assetPath = join(outDir, `${basename}${extensionFor(type, contentType)}`);
@@ -196,15 +197,15 @@ export const tileForMedia = (page: Page, mediaId: string): Locator =>
 export async function openTileMenu(page: Page, tile: Locator): Promise<void> {
   await dismissOpenLayers(page);
   await tile.scrollIntoViewIfNeeded().catch(() => undefined);
-  await tile.click({ button: "right", timeout: 8000 });
-  await page.locator(".cdk-overlay-container [role=menuitem]").first().waitFor({ state: "visible", timeout: 5000 });
+  await tile.click({ button: "right", timeout: patient(8000) });
+  await page.locator(".cdk-overlay-container [role=menuitem]").first().waitFor({ state: "visible", timeout: patient(5000) });
 }
 
 /** Click the open context menu's item whose text matches `label`. Returns false when there is no such item. */
 export async function clickTileMenuItem(page: Page, label: RegExp): Promise<boolean> {
   const item = page.locator(".cdk-overlay-container [role=menuitem]").filter({ hasText: label }).first();
   if (!(await item.isVisible().catch(() => false))) return false;
-  await item.click({ timeout: 5000 });
+  await item.click({ timeout: patient(5000) });
   return true;
 }
 
@@ -223,7 +224,7 @@ export async function downloadFromTile(
   await openTileMenu(page, tile);
   try {
     await page.locator(".cdk-overlay-container [role=menuitem]").filter({ hasText: /^\s*download/i }).first().hover();
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(patient(700));
     let chosen: DownloadQuality | undefined;
     for (const q of QUALITY_LADDER.slice(QUALITY_LADDER.indexOf(quality))) {
       const marked = await markMenuItem(page, q);
@@ -235,7 +236,7 @@ export async function downloadFromTile(
     }
     if (!chosen) throw new GenerationFailedError("The tile's Download menu has no usable size.");
     const [download] = await Promise.all([
-      page.waitForEvent("download", { timeout: 60000 }),
+      page.waitForEvent("download", { timeout: patient(60000) }),
       page.locator('[data-gflow-dl="1"]').first().click()
     ]);
     const ext = extname(download.suggestedFilename()) || ".jpg";

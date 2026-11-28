@@ -1,3 +1,4 @@
+import { patient } from "./patience.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
@@ -23,11 +24,11 @@ export class CharacterPage implements CharacterAutomation {
     const projectId = await navigateToProject(this.page, input.project);
     await this.page.goto(projectSubUrl(projectId, "character"), { waitUntil: "domcontentloaded" });
     const locators = flowLocators(this.page);
-    await locators.characterPrompt.first().waitFor({ state: "visible", timeout: 20000 });
+    await locators.characterPrompt.first().waitFor({ state: "visible", timeout: patient(20000) });
 
     if (input.preset) {
       await this.page.getByText(PRESET_LABEL[input.preset]).first().click().catch(() => undefined);
-      await this.page.waitForTimeout(300);
+      await this.page.waitForTimeout(patient(300));
     }
     if (input.model) await pickModel(this.page, input.model);
 
@@ -58,9 +59,9 @@ export class CharacterPage implements CharacterAutomation {
   async listCharacters(project?: string): Promise<CharacterSummary[]> {
     const projectId = await navigateToProject(this.page, project);
     await this.page.goto(projectSubUrl(projectId, ""), { waitUntil: "domcontentloaded" });
-    await this.page.waitForTimeout(800);
+    await this.page.waitForTimeout(patient(800));
     await this.page.locator("button").filter({ hasText: /Characters/i }).first().click().catch(() => undefined);
-    await this.page.waitForTimeout(800);
+    await this.page.waitForTimeout(patient(800));
     // The grid fills in after the tab opens (and tile titles lag a moment behind a fresh rename): wait until the
     // number of tiles/links stops changing for a couple of polls instead of scraping a half-loaded list.
     const count = (): Promise<number> =>
@@ -71,7 +72,7 @@ export class CharacterPage implements CharacterAutomation {
       const now = await count();
       stable = now === last && now > 0 ? stable + 1 : 0;
       last = now;
-      await this.page.waitForTimeout(500);
+      await this.page.waitForTimeout(patient(500));
     }
     return this.page.evaluate(() => {
       const results: Array<{ name: string; thumbnailUrl?: string }> = [];
@@ -126,13 +127,13 @@ export class CharacterPage implements CharacterAutomation {
     // textarea[aria-label="Character personality"]. The character is referenced by this name later, so a
     // rename that did not stick must fail the job instead of leaving an "Untitled character".
     const nameInput = this.page.locator('input[aria-label="Character name"]').or(this.page.locator('input[placeholder="Character Name"]')).first();
-    await nameInput.waitFor({ state: "visible", timeout: 30000 }).catch(() => undefined);
+    await nameInput.waitFor({ state: "visible", timeout: patient(30000) }).catch(() => undefined);
     if ((await nameInput.count()) === 0) throw new UiContractError("Could not find the character name field after generation.");
-    await this.page.waitForTimeout(500);
+    await this.page.waitForTimeout(patient(500));
     await nameInput.click();
     await nameInput.fill(input.name);
     await nameInput.press("Enter").catch(() => undefined);
-    await this.page.waitForTimeout(400);
+    await this.page.waitForTimeout(patient(400));
     if ((await nameInput.inputValue().catch(() => input.name)) !== input.name) {
       throw new UiContractError(`Could not set the character name to "${input.name}".`);
     }
@@ -143,14 +144,14 @@ export class CharacterPage implements CharacterAutomation {
       const voiceBtn = this.page.locator("button").filter({ hasText: /Select a voice/i }).first();
       if (await voiceBtn.count()) {
         await voiceBtn.click();
-        await this.page.waitForTimeout(800);
+        await this.page.waitForTimeout(patient(800));
         const voiceOption = this.page.locator("[role=option]").filter({ hasText: input.voice }).first();
-        await voiceOption.waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
+        await voiceOption.waitFor({ state: "visible", timeout: patient(10000) }).catch(() => undefined);
         await voiceOption.click().catch(() => undefined);
-        await this.page.waitForTimeout(300);
+        await this.page.waitForTimeout(patient(300));
         const addBtn = this.page.locator("button").filter({ hasText: /Add to Character/i }).first();
         await addBtn.click().catch(() => undefined);
-        await this.page.waitForTimeout(500);
+        await this.page.waitForTimeout(patient(500));
       }
     }
 
@@ -160,7 +161,7 @@ export class CharacterPage implements CharacterAutomation {
       if (await descField.count()) {
         await descField.click();
         await descField.fill(input.description);
-        await this.page.waitForTimeout(200);
+        await this.page.waitForTimeout(patient(200));
       }
     }
 
@@ -168,7 +169,7 @@ export class CharacterPage implements CharacterAutomation {
     const doneBtn = this.page.locator("button").filter({ hasText: /^Done$/i }).first();
     if (await doneBtn.count()) {
       await doneBtn.click();
-      await this.page.waitForTimeout(1500);
+      await this.page.waitForTimeout(patient(1500));
     }
   }
 
@@ -184,7 +185,7 @@ export class CharacterPage implements CharacterAutomation {
       }
       const added = await newResultSrcs(this.page, before);
       if (added.length > 0) return added[0];
-      await this.page.waitForTimeout(1500);
+      await this.page.waitForTimeout(patient(1500));
     }
     return undefined;
   }

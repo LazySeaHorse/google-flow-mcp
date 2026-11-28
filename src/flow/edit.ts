@@ -1,3 +1,4 @@
+import { patient } from "./patience.js";
 import { join } from "node:path";
 import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
@@ -30,7 +31,7 @@ export class EditPage implements EditAutomation {
   async listProjectMedia(project?: string): Promise<ProjectMedia[]> {
     const projectId = await resolveExistingProject(this.page, project);
     await this.page.goto(projectSubUrl(projectId, ""), { waitUntil: "domcontentloaded" });
-    await this.page.waitForTimeout(1000);
+    await this.page.waitForTimeout(patient(1000));
 
     return scrapeProjectMedia(this.page);
   }
@@ -38,7 +39,7 @@ export class EditPage implements EditAutomation {
   async editMedia(input: EditMediaInput): Promise<EditMediaResult> {
     const projectId = await resolveExistingProject(this.page, input.project);
     await this.page.goto(projectSubUrl(projectId, ""), { waitUntil: "domcontentloaded" });
-    await this.page.waitForTimeout(1000);
+    await this.page.waitForTimeout(patient(1000));
 
     const mediaSrc = await this.findMediaById(input.mediaId);
     if (!mediaSrc) {
@@ -51,7 +52,7 @@ export class EditPage implements EditAutomation {
     for (const ref of input.fromProject) await addFromProject(this.page, /add from project/i, ref);
 
     const editBox = this.page.locator('[role="textbox"][contenteditable="true"]').first();
-    await editBox.waitFor({ state: "visible", timeout: 15000 });
+    await editBox.waitFor({ state: "visible", timeout: patient(15000) });
     await editBox.click();
     await editBox.press("ControlOrMeta+a").catch(() => undefined);
     await editBox.press("Backspace").catch(() => undefined);
@@ -107,8 +108,8 @@ export class EditPage implements EditAutomation {
     await this.page.evaluate(() => document.querySelector('[data-gflow-edit="1"]')?.removeAttribute("data-gflow-edit"));
     // Wait for the edit/character detail view to load — it shows "What do you want to change?"
     await this.page.getByText(/What do you want to change/i).first()
-      .waitFor({ state: "visible", timeout: 15000 }).catch(() => undefined);
-    await this.page.waitForTimeout(500);
+      .waitFor({ state: "visible", timeout: patient(15000) }).catch(() => undefined);
+    await this.page.waitForTimeout(patient(500));
   }
 
   private async waitForResults(
@@ -126,7 +127,7 @@ export class EditPage implements EditAutomation {
       }
       const added = await newResultSrcs(this.page, before);
       if (added.length > 0) return added;
-      await this.page.waitForTimeout(1500);
+      await this.page.waitForTimeout(patient(1500));
     }
     const added = await newResultSrcs(this.page, before);
     if (added.length > 0) return added;

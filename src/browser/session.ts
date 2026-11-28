@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { resolveProfileDir } from "../config/paths.js";
 import { FLOW_URL, isFlowUrl } from "../flow/page.js";
+import { patient } from "../flow/patience.js";
 
 const execFileAsync = promisify(execFile);
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -17,8 +18,13 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 // click that can't land fails fast and the run always proceeds instead of stalling.
 export const DEFAULT_ACTION_TIMEOUT_MS = 20000;
 
+// Scaled by the patience factor (slow connections); re-applied when the factor changes.
+export function applyPatienceToPage(page: Page): void {
+  page.setDefaultTimeout(patient(DEFAULT_ACTION_TIMEOUT_MS));
+}
+
 function applyPageDefaults(page: Page): void {
-  page.setDefaultTimeout(DEFAULT_ACTION_TIMEOUT_MS);
+  applyPatienceToPage(page);
 }
 
 export const BROWSER_CHANNELS = ["chrome", "chromium"] as const;

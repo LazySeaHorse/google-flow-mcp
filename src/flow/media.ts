@@ -1,3 +1,4 @@
+import { patient } from "./patience.js";
 import type { Page } from "playwright";
 
 export interface MediaRef {
@@ -96,7 +97,7 @@ export async function findMediaSrc(page: Page, mediaId: string, timeoutMs = 2000
         el.scrollTop = atBottom ? 0 : el.scrollTop + el.clientHeight;
       }
     });
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(patient(600));
   }
 }
 

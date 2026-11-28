@@ -1,3 +1,4 @@
+import { patient } from "./patience.js";
 import { join } from "node:path";
 import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError, UiContractError } from "../errors.js";
@@ -21,17 +22,17 @@ export class AgentPage implements AgentAutomation {
   private async openAgent(project?: string): Promise<void> {
     const projectId = await navigateToProject(this.page, project);
     await this.page.goto(projectSubUrl(projectId, ""), { waitUntil: "domcontentloaded" });
-    await this.page.locator('[role="textbox"][contenteditable="true"]').first().waitFor({ state: "visible", timeout: 20000 });
+    await this.page.locator('[role="textbox"][contenteditable="true"]').first().waitFor({ state: "visible", timeout: patient(20000) });
     // Toggle Agent on if it isn't already (the bar shows "Agent Instructions" when active).
     const active = await this.page.getByText(/Agent Instructions/i).first().isVisible().catch(() => false);
     if (!active) await pickOption(this.page, /^Agent$/);
-    await this.page.waitForTimeout(400);
+    await this.page.waitForTimeout(patient(400));
   }
 
   async applySettings(input: AgentSettingsInput): Promise<void> {
     await this.openAgent(input.project);
     await pickOption(this.page, /tuneSettings/);
-    await this.page.waitForTimeout(600);
+    await this.page.waitForTimeout(patient(600));
 
     if (input.confirm) await pickOption(this.page, input.confirm === "always" ? /Always/ : /Never/);
     const img = /Image generation default/i;
@@ -44,13 +45,13 @@ export class AgentPage implements AgentAutomation {
     if (input.videoModel) await this.pickSectionModel(vid, input.videoModel);
 
     await pickOption(this.page, /^Save$/);
-    await this.page.waitForTimeout(500);
+    await this.page.waitForTimeout(patient(500));
   }
 
   // Open the model dropdown within a section, then choose the model from the open menu.
   private async pickSectionModel(section: RegExp, model: string): Promise<void> {
     await pickOptionInSection(this.page, section, /arrow_drop_down/);
-    await this.page.waitForTimeout(500);
+    await this.page.waitForTimeout(patient(500));
     const picked = await selectModelOption(this.page, model);
     if (picked.error) throw new UiContractError(`Could not select model "${model}": ${picked.error}`);
   }
@@ -58,9 +59,9 @@ export class AgentPage implements AgentAutomation {
   async addInstruction(input: AgentInstructionInput): Promise<void> {
     await this.openAgent(input.project);
     await pickOption(this.page, /article_sparkAgent Instructions/);
-    await this.page.waitForTimeout(400);
+    await this.page.waitForTimeout(patient(400));
     await pickOption(this.page, /Add instruction/);
-    await this.page.waitForTimeout(400);
+    await this.page.waitForTimeout(patient(400));
     if (input.ref) await addFromProject(this.page, /Add Image|Reference/i, input.ref);
     // Live verification confirmed: the guideline field is a <textarea> with
     // placeholder="Create a guideline for your agent" (not a contenteditable div).
@@ -68,13 +69,13 @@ export class AgentPage implements AgentAutomation {
     await field.click().catch(() => undefined);
     await field.fill(input.text).catch(() => undefined);
     await pickOption(this.page, /^Done$/);
-    await this.page.waitForTimeout(300);
+    await this.page.waitForTimeout(patient(300));
   }
 
   async listInstructions(project?: string): Promise<AgentInstructionSummary[]> {
     await this.openAgent(project);
     await pickOption(this.page, /article_sparkAgent Instructions/);
-    await this.page.waitForTimeout(400);
+    await this.page.waitForTimeout(patient(400));
     // Live verified: guideline fields are <textarea> with the "Create a guideline" placeholder.
     return this.page.evaluate(() =>
       [...document.querySelectorAll('textarea[placeholder="Create a guideline for your agent"]')]
@@ -86,11 +87,11 @@ export class AgentPage implements AgentAutomation {
   async clearInstructions(project?: string): Promise<void> {
     await this.openAgent(project);
     await pickOption(this.page, /article_sparkAgent Instructions/);
-    await this.page.waitForTimeout(400);
+    await this.page.waitForTimeout(patient(400));
     for (let i = 0; i < 20; i += 1) {
       const removed = await pickOption(this.page, /Remove instruction/);
       if (!removed) break;
-      await this.page.waitForTimeout(200);
+      await this.page.waitForTimeout(patient(200));
     }
     await pickOption(this.page, /^Done$/);
   }
@@ -114,7 +115,7 @@ export class AgentPage implements AgentAutomation {
       if (await locators.failedMarker.first().isVisible().catch(() => false)) throw new GenerationFailedError("Agent generation failed.");
       newSrcs = await newResultSrcs(this.page, before, undefined, { allowData: true });
       if (newSrcs.length > 0) break;
-      await this.page.waitForTimeout(2000);
+      await this.page.waitForTimeout(patient(2000));
     }
     if (newSrcs.length === 0) throw new GenerationFailedError("Agent produced no downloadable results in time.");
 

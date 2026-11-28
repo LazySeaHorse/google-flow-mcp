@@ -75,6 +75,7 @@ Start a new chat after you do this. A chat that is already open does not see new
 | `generate_image` | Make images. A list of prompts makes one job for each prompt. |
 | `edit_media` | Change an existing image with a prompt. |
 | `upload` | Upload local png, jpg, or webp files. Returns an alias for each file. |
+| `download` | Save project images to local files, for example images made by hand in Flow. |
 | `create_character` | Make a character that you can use again. |
 | `generate_video` | Make a video. Not tested on the current Flow. |
 | `extend_scene` | Make a longer video. Not tested on the current Flow. |
@@ -110,6 +111,7 @@ The tool checks the words against the list that Flow shows. If a word is wrong, 
 - Flow can refuse jobs that come too fast. It shows "unusual activity" and does not charge you.
   The queue stops. Wait a few minutes, then use `resume_queue`.
 - The tool waits 6 seconds between jobs. Change this with `GFLOW_JOB_GAP_MS`.
+- On a slow connection the tool waits longer for Flow's page. It measures the page load time to decide. Set `GFLOW_PATIENCE` to choose the factor yourself.
 - 4K download needs a higher plan than Pro. If you ask for 4K, the tool saves 2K and says so in the job result. 1K and 2K work.
 - Flow changes its page often. If a step fails with `UI_CONTRACT`, report the error.
 - This tool is not made by Google. Follow the Google terms of use.
@@ -122,6 +124,7 @@ The tool checks the words against the list that Flow shows. If a word is wrong, 
 | `GFLOW_OUT_DIR` | Folder for the images. Default: `./gflow-output`. |
 | `GFLOW_CHROME_PATH` | Path to Chrome, if the tool does not find it. |
 | `GFLOW_JOB_GAP_MS` | Pause between jobs in milliseconds. Default: `6000`. |
+| `GFLOW_PATIENCE` | How long to wait for Flow's page, from 1 to 6. Default: measured from the page load time. |
 | `GFLOW_VISUAL_TOOLS` | Set to `0` to turn off `view_media` and `screenshot`. |
 
 ## Command line

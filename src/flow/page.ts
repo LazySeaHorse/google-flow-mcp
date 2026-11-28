@@ -1,3 +1,4 @@
+import { patient } from "./patience.js";
 import { basename, join } from "node:path";
 import type { Page } from "playwright";
 import {
@@ -48,7 +49,7 @@ export class FlowPage implements FlowAutomation {
     await locators.promptBox
       .first()
       .or(locators.dashboardMarker.first())
-      .waitFor({ state: "visible", timeout: 20000 })
+      .waitFor({ state: "visible", timeout: patient(20000) })
       .catch(() => undefined);
   }
 
@@ -61,7 +62,7 @@ export class FlowPage implements FlowAutomation {
     await locators.promptBox
       .first()
       .or(locators.dashboardMarker.first())
-      .waitFor({ state: "visible", timeout: 8000 })
+      .waitFor({ state: "visible", timeout: patient(8000) })
       .catch(() => undefined);
 
     // A signed-in session shows the Flow dashboard (project list) or, inside a project, the
@@ -73,6 +74,11 @@ export class FlowPage implements FlowAutomation {
     if (await locators.manualActionMarker.first().isVisible().catch(() => false)) {
       throw new ManualActionRequiredError("Flow requires login, consent, or verification.");
     }
+    // On a project URL with no editor yet, the page is almost certainly still loading (slow connection), not signed
+    // out; a signed-out Flow does not stay on a project URL. Do not send the user to log in again for that.
+    if (/\/project\/[0-9a-f-]+/i.test(this.page.url())) {
+      throw new GenerationFailedError("Flow's project page did not finish loading in time (slow connection?). Try again.");
+    }
     throw new LoginRequiredError();
   }
 
@@ -80,7 +86,7 @@ export class FlowPage implements FlowAutomation {
     const locators = flowLocators(this.page);
     if (input.job.project) {
       await navigateToProject(this.page, input.job.project);
-      await locators.promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
+      await locators.promptBox.first().waitFor({ state: "visible", timeout: patient(20000) }).catch(() => undefined);
     } else {
       await this.ensureProject();
     }
@@ -181,7 +187,7 @@ export class FlowPage implements FlowAutomation {
     const newProject = locators.newProjectButton.first();
     if (await newProject.count()) {
       await newProject.click().catch(() => undefined);
-      await locators.promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
+      await locators.promptBox.first().waitFor({ state: "visible", timeout: patient(20000) }).catch(() => undefined);
     }
   }
 
@@ -197,17 +203,17 @@ export class FlowPage implements FlowAutomation {
     // popover closed and every pick below silently miss — start from a clean slate.
     await dismissOpenLayers(this.page);
     await settings.click({ force: true }).catch(() => undefined);
-    await this.page.waitForTimeout(700);
+    await this.page.waitForTimeout(patient(700));
 
     // Mode first — switching it changes which ratios/durations/models are offered.
     await pickOption(this.page, job.type === "video" ? /Video$/ : /Image$/);
-    await this.page.waitForTimeout(400);
+    await this.page.waitForTimeout(patient(400));
 
     // Video input mode: Frames (first/last frame images) vs Ingredients (text-to-video).
     if (job.type === "video") {
       const wantsFrames = Boolean(job.startFrame || job.endFrame);
       await pickOption(this.page, wantsFrames ? /Frames$/ : /Ingredients$/);
-      await this.page.waitForTimeout(300);
+      await this.page.waitForTimeout(patient(300));
     }
 
     if (job.ratio && RATIO_ICON[job.ratio]) await pickOption(this.page, new RegExp(`^${RATIO_ICON[job.ratio]}`));
@@ -216,7 +222,7 @@ export class FlowPage implements FlowAutomation {
       // pickModel's retry dismisses every layer, including this popover — hand it a way back in.
       await pickModel(this.page, job.model, async () => {
         await settings.click({ force: true }).catch(() => undefined);
-        await this.page.waitForTimeout(700);
+        await this.page.waitForTimeout(patient(700));
       });
     }
     await this.applyModelRows(job);
@@ -288,11 +294,11 @@ export class FlowPage implements FlowAutomation {
     await slotEl.click().catch(() => undefined);
 
     const dialog = this.page.locator("[role=dialog],[aria-modal=true]").first();
-    await dialog.waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
+    await dialog.waitFor({ state: "visible", timeout: patient(10000) }).catch(() => undefined);
 
     const uploadButton = dialog.locator("button").filter({ hasText: /upload media/i }).first();
     const [chooser] = await Promise.all([
-      this.page.waitForEvent("filechooser", { timeout: 15000 }),
+      this.page.waitForEvent("filechooser", { timeout: patient(15000) }),
       uploadButton.click()
     ]);
     await chooser.setFiles(filePath);
@@ -300,7 +306,7 @@ export class FlowPage implements FlowAutomation {
     // The freshly uploaded image is auto-selected; wait for that, falling back to selecting
     // the first tile if needed, then confirm.
     const selected = dialog.locator('[role=option][aria-selected="true"]').first();
-    await selected.waitFor({ state: "visible", timeout: 30000 }).catch(async () => {
+    await selected.waitFor({ state: "visible", timeout: patient(30000) }).catch(async () => {
       await dialog.locator("[role=option]").first().click().catch(() => undefined);
     });
 
@@ -335,17 +341,17 @@ export class FlowPage implements FlowAutomation {
       let id: string | undefined;
       for (let i = 0; i < 10 && !id; i += 1) {
         id = await find();
-        if (!id) await this.page.waitForTimeout(600);
+        if (!id) await this.page.waitForTimeout(patient(600));
       }
       if (!id) {
         await this.page.reload({ waitUntil: "domcontentloaded" });
-        await flowLocators(this.page).promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
+        await flowLocators(this.page).promptBox.first().waitFor({ state: "visible", timeout: patient(20000) }).catch(() => undefined);
         for (let i = 0; i < 10 && !id; i += 1) {
           id = await find();
-          if (!id) await this.page.waitForTimeout(600);
+          if (!id) await this.page.waitForTimeout(patient(600));
         }
       }
-      if (!id) throw new GenerationFailedError(`"${name}" uploaded, but its tile did not show up in the project grid.`);
+      if (!id) throw new GFlowError("UPLOAD_FAILED", `"${name}" uploaded, but its tile did not show up in the project grid.`);
       out.push({ file, mediaId: id });
     }
     return out;
@@ -357,7 +363,7 @@ export class FlowPage implements FlowAutomation {
     const clear = this.page.locator('button[aria-label="Clear prompt"]').first();
     if (await clear.isVisible().catch(() => false)) {
       await clear.click().catch(() => undefined);
-      await this.page.waitForTimeout(500);
+      await this.page.waitForTimeout(patient(500));
     }
   }
 
@@ -397,7 +403,7 @@ export class FlowPage implements FlowAutomation {
 
       // 2) drag the tile onto the prompt bar, like a person would.
       const source = (await tile.count()) > 0 ? tile : image;
-      await source.dragTo(flowLocators(this.page).promptBox.first(), { timeout: 8000 }).catch(() => undefined);
+      await source.dragTo(flowLocators(this.page).promptBox.first(), { timeout: patient(8000) }).catch(() => undefined);
       if (await waitForChip(token, 4000)) continue;
 
       // 3) the ingredient picker behind the prompt bar's "+".
@@ -434,7 +440,7 @@ export class FlowPage implements FlowAutomation {
     // the recovery path quickly instead of burning the full 20s session default.
     await box.click({ timeout: 2000 }).catch(async () => {
       await dismissOpenLayers(this.page);
-      await box.click({ timeout: 5000 }).catch(() => box.evaluate((el) => (el as HTMLElement).focus()));
+      await box.click({ timeout: patient(5000) }).catch(() => box.evaluate((el) => (el as HTMLElement).focus()));
     });
     // Clear any existing text (sequential/batch jobs reuse the same prompt box) with real
     // key events, then type so the contenteditable's framework registers the input.
@@ -445,12 +451,12 @@ export class FlowPage implements FlowAutomation {
 
   private async submit(): Promise<void> {
     const submit = flowLocators(this.page).submitButton.first();
-    await submit.waitFor({ state: "visible", timeout: 15000 });
+    await submit.waitFor({ state: "visible", timeout: patient(15000) });
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
       const enabled = await submit.evaluate((b) => !((b as HTMLButtonElement).disabled || b.getAttribute("aria-disabled") === "true")).catch(() => false);
       if (enabled) break;
-      await this.page.waitForTimeout(300);
+      await this.page.waitForTimeout(patient(300));
     }
     await submit.click({ timeout: 2000 }).catch(async () => {
       await dismissOpenLayers(this.page);
@@ -478,7 +484,7 @@ export class FlowPage implements FlowAutomation {
 
       const added = await newResultSrcs(this.page, before, type, { allowData: true });
       if (added.length >= expected) return added.slice(0, expected);
-      await this.page.waitForTimeout(1500);
+      await this.page.waitForTimeout(patient(1500));
     }
 
     const added = await newResultSrcs(this.page, before, type, { allowData: true });

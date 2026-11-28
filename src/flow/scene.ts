@@ -1,3 +1,4 @@
+import { patient } from "./patience.js";
 import { extname, join } from "node:path";
 import type { Page } from "playwright";
 import {
@@ -40,7 +41,7 @@ export class ScenePage implements SceneAutomation {
   async listScenes(project?: string): Promise<SceneSummary[]> {
     const projectId = await resolveExistingProject(this.page, project);
     await this.page.goto(`${flowBase()}/project/${projectId}`, { waitUntil: "domcontentloaded" });
-    await this.page.waitForTimeout(1500);
+    await this.page.waitForTimeout(patient(1500));
 
     return this.page.evaluate(() => {
       const results: Array<{ id: string; name?: string }> = [];
@@ -95,7 +96,7 @@ export class ScenePage implements SceneAutomation {
       await this.page.goto(`${flowBase()}/project/${projectId}/scene/${input.scene}`, { waitUntil: "domcontentloaded" });
     } else {
       await this.page.goto(`${flowBase()}/project/${projectId}`, { waitUntil: "domcontentloaded" });
-      await this.page.waitForTimeout(1500);
+      await this.page.waitForTimeout(patient(1500));
       const href = await this.page.evaluate((id) => {
         for (const a of [...document.querySelectorAll('a[href*="/edit/"]')]) {
           const media = [...a.querySelectorAll("video,img")] as Array<HTMLVideoElement | HTMLImageElement>;
@@ -114,14 +115,14 @@ export class ScenePage implements SceneAutomation {
     }
 
     // Scenebuilder is ready once the timeline "+" button renders.
-    await this.plusButton().waitFor({ state: "visible", timeout: 20000 }).catch(() => {
+    await this.plusButton().waitFor({ state: "visible", timeout: patient(20000) }).catch(() => {
       throw new GenerationFailedError(
         input.scene
           ? `Scene "${input.scene}" did not open. Use \`gflow scene list\` to find scene ids.`
           : "The Flow scenebuilder did not load for that video."
       );
     });
-    await this.page.waitForTimeout(500);
+    await this.page.waitForTimeout(patient(500));
   }
 
   private plusButton() {
@@ -138,13 +139,13 @@ export class ScenePage implements SceneAutomation {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await dismissOpenLayers(this.page);
       const plus = this.plusButton();
-      await plus.click({ timeout: 3000 }).catch(async () => {
+      await plus.click({ timeout: patient(3000) }).catch(async () => {
         await dismissOpenLayers(this.page);
-        await plus.click({ timeout: 5000 });
+        await plus.click({ timeout: patient(5000) });
       });
 
       const menu = this.page.locator('[data-radix-menu-content][data-state="open"], [role="menu"]').first();
-      const open = await menu.waitFor({ state: "visible", timeout: 5000 }).then(() => true).catch(() => false);
+      const open = await menu.waitFor({ state: "visible", timeout: patient(5000) }).then(() => true).catch(() => false);
       if (!open) continue;
 
       const marked = await this.page.evaluate(
@@ -174,7 +175,7 @@ export class ScenePage implements SceneAutomation {
       const clicked = await this.page
         .locator('[data-gflow-pick="1"]')
         .first()
-        .click({ timeout: 5000 })
+        .click({ timeout: patient(5000) })
         .then(() => true)
         .catch(() => false);
       await this.page.evaluate(() => document.querySelector('[data-gflow-pick="1"]')?.removeAttribute("data-gflow-pick"));
@@ -195,10 +196,10 @@ export class ScenePage implements SceneAutomation {
 
     // Extend mode is on: the prompt box placeholder becomes "What happens next?".
     const box = this.page.locator('[role="textbox"][contenteditable="true"]').first();
-    await box.waitFor({ state: "visible", timeout: 10000 });
+    await box.waitFor({ state: "visible", timeout: patient(10000) });
     await box.click({ timeout: 2000 }).catch(async () => {
       await dismissOpenLayers(this.page);
-      await box.click({ timeout: 5000 }).catch(() => box.evaluate((el) => (el as HTMLElement).focus()));
+      await box.click({ timeout: patient(5000) }).catch(() => box.evaluate((el) => (el as HTMLElement).focus()));
     });
     await box.press("ControlOrMeta+a").catch(() => undefined);
     await box.press("Backspace").catch(() => undefined);
@@ -211,7 +212,7 @@ export class ScenePage implements SceneAutomation {
         .evaluate((b) => !((b as HTMLButtonElement).disabled || b.getAttribute("aria-disabled") === "true"))
         .catch(() => false);
       if (enabled) break;
-      await this.page.waitForTimeout(300);
+      await this.page.waitForTimeout(patient(300));
     }
     await submit.click({ timeout: 2000 }).catch(async () => {
       await dismissOpenLayers(this.page);
@@ -233,7 +234,7 @@ export class ScenePage implements SceneAutomation {
     await this.page
       .locator("[role=option]")
       .first()
-      .waitFor({ state: "visible", timeout: 10000 })
+      .waitFor({ state: "visible", timeout: patient(10000) })
       .catch(() => {
         throw new GenerationFailedError("The Add Clip picker did not open or has no assets.");
       });
@@ -262,14 +263,14 @@ export class ScenePage implements SceneAutomation {
 
     // A single trusted click appends the clip and closes the picker on its own; if a
     // variant keeps the picker open behind a confirm button, press it as the fallback.
-    await this.page.locator('[data-gflow-pick="1"]').first().click({ timeout: 5000 });
+    await this.page.locator('[data-gflow-pick="1"]').first().click({ timeout: patient(5000) });
     await this.page.evaluate(() => document.querySelector('[data-gflow-pick="1"]')?.removeAttribute("data-gflow-pick"));
 
     const grew = await this.waitForTimelineGrowth(before, 8000, `add clip "${ref}"`, true);
     if (!grew) {
       const confirm = this.page.locator("button").filter({ hasText: /add to scene/i }).first();
       if (await confirm.isVisible().catch(() => false)) {
-        await confirm.click({ timeout: 5000 }).catch(() => undefined);
+        await confirm.click({ timeout: patient(5000) }).catch(() => undefined);
       }
       await this.waitForTimelineGrowth(before, 60000, `add clip "${ref}"`);
     }
@@ -313,7 +314,7 @@ export class ScenePage implements SceneAutomation {
         throw new GenerationFailedError(`Flow reported the ${step} step failed.`);
       }
       if ((await this.totalDurationValue()) > before) return true;
-      await this.page.waitForTimeout(1500);
+      await this.page.waitForTimeout(patient(1500));
     }
 
     if (soft) return false;
@@ -330,11 +331,11 @@ export class ScenePage implements SceneAutomation {
     let download;
     for (let attempt = 0; ; attempt += 1) {
       await dismissOpenLayers(this.page);
-      await button.waitFor({ state: "visible", timeout: 10000 });
+      await button.waitFor({ state: "visible", timeout: patient(10000) });
       try {
         [download] = await Promise.all([
-          this.page.waitForEvent("download", { timeout: 300000 }),
-          button.click({ timeout: 5000 }).catch(async () => {
+          this.page.waitForEvent("download", { timeout: patient(300000) }),
+          button.click({ timeout: patient(5000) }).catch(async () => {
             await dismissOpenLayers(this.page);
             await button.click();
           })

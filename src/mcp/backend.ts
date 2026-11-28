@@ -1,5 +1,7 @@
+import { patient } from "../flow/patience.js";
 import type { Page } from "playwright";
-import { openBrowserSession, type BrowserChannel, type BrowserSession } from "../browser/session.js";
+import { applyPatienceToPage, openBrowserSession, type BrowserChannel, type BrowserSession } from "../browser/session.js";
+import { bumpPatience, getPatience, observeLoad } from "../flow/patience.js";
 import { GFlowError } from "../errors.js";
 import { AgentPage } from "../flow/agent.js";
 import { CharacterPage } from "../flow/characters.js";
@@ -161,7 +163,7 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
         await locators.promptBox
           .first()
           .or(locators.dashboardMarker.first())
-          .waitFor({ state: "visible", timeout: 20000 })
+          .waitFor({ state: "visible", timeout: patient(20000) })
           .catch(() => undefined);
       }
       await flow.assertReady();
@@ -191,6 +193,38 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
     setFlowAccount(account);
   }
 
+  /** How long Flow took to become usable tells how patient to be with every later step (slow connections). */
+  function noteLoadTime(page: Page, loadMs: number): void {
+    const before = getPatience();
+    const factor = observeLoad(loadMs);
+    applyPatienceToPage(page);
+    if (factor !== before && factor > 1) {
+      console.error(`gflow mcp: slow connection (Flow took ${Math.round(loadMs / 1000)}s to load); waiting ${factor}x longer for its UI`);
+    }
+  }
+
+  const isTimeoutError = (error: unknown): boolean => error instanceof Error && error.name === "TimeoutError";
+
+  /** Be twice as patient and say so. */
+  function beMorePatient(page: Page, why: string): void {
+    const factor = bumpPatience();
+    applyPatienceToPage(page);
+    console.error(`gflow mcp: ${why}; waiting ${factor}x longer for Flow from now on`);
+  }
+
+  /** page.goto that retries with more patience when the page is simply slow (a timeout), up to twice. */
+  async function gotoPatiently(page: Page, url: string): Promise<void> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await page.goto(url, { waitUntil: "domcontentloaded" });
+        return;
+      } catch (error) {
+        if (!isTimeoutError(error) || attempt >= 2) throw error;
+        beMorePatient(page, "page load timed out");
+      }
+    }
+  }
+
   const MAX_ACCOUNTS = 4;
 
   /** Open a project by id, trying the accounts in turn until the one that owns it shows the prompt box. */
@@ -199,18 +233,27 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
     const order = hint !== undefined ? [hint] : [known, 0, ...Array.from({ length: MAX_ACCOUNTS - 1 }, (_, i) => i + 1)];
     const candidates = order.filter((v, i, all): v is number => v !== undefined && all.indexOf(v) === i);
     const locators = flowLocators(page);
-    for (const account of candidates) {
-      setFlowAccount(account);
-      await page.goto(projectSubUrl(id, ""), { waitUntil: "domcontentloaded" });
-      // Another account's project shows "Project not found" instead of the editor, so this decides quickly.
-      const outcome = await Promise.race([
-        locators.promptBox.first().waitFor({ state: "visible", timeout: 15000 }).then(() => "found" as const),
-        page.getByText(/project not found/i).first().waitFor({ state: "visible", timeout: 15000 }).then(() => "missing" as const)
-      ]).catch(() => "timeout" as const);
-      if (outcome === "found" && projectIdFromUrl(page.url()) === id) {
-        accounts.set(id, account);
-        return;
+    for (let round = 0; round < 3; round += 1) {
+      let timedOut = false;
+      for (const account of candidates) {
+        setFlowAccount(account);
+        const startedAt = Date.now();
+        await gotoPatiently(page, projectSubUrl(id, ""));
+        // Another account's project shows "Project not found" instead of the editor, so this decides quickly.
+        const outcome = await Promise.race([
+          locators.promptBox.first().waitFor({ state: "visible", timeout: patient(15000) }).then(() => "found" as const),
+          page.getByText(/project not found/i).first().waitFor({ state: "visible", timeout: patient(15000) }).then(() => "missing" as const)
+        ]).catch(() => "timeout" as const);
+        if (outcome === "found" && projectIdFromUrl(page.url()) === id) {
+          accounts.set(id, account);
+          noteLoadTime(page, Date.now() - startedAt);
+          return;
+        }
+        if (outcome === "timeout") timedOut = true;
       }
+      // Every account answered "not found": a real miss. A timeout means a slow page, so wait longer and look again.
+      if (!timedOut) break;
+      beMorePatient(page, "Flow did not show the project in time");
     }
     setFlowAccount(accounts.get(pinned ?? "") ?? 0);
     throw new Error(
@@ -230,8 +273,15 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
     const onProject = projectIdFromUrl(page.url()) === target;
     const atRoot = onProject && page.url().replace(/[?#].*$/, "").replace(/\/$/, "") === rootUrl;
     if (!onProject || opts?.fresh || (opts?.root && !atRoot)) {
-      await page.goto(rootUrl, { waitUntil: "domcontentloaded" });
-      await flowLocators(page).promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
+      const startedAt = Date.now();
+      await gotoPatiently(page, rootUrl);
+      const prompt = flowLocators(page).promptBox.first();
+      let ready = await prompt.waitFor({ state: "visible", timeout: patient(20000) }).then(() => true).catch(() => false);
+      if (!ready) {
+        beMorePatient(page, "the project page was slow to show its prompt box");
+        ready = await prompt.waitFor({ state: "visible", timeout: patient(20000) }).then(() => true).catch(() => false);
+      }
+      noteLoadTime(page, Date.now() - startedAt);
     }
     if (projectIdFromUrl(page.url()) !== target) {
       throw new Error(`Could not return to the active Flow project (${target}); the tab is at ${page.url()}.`);
@@ -276,8 +326,8 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
       // single-page app and does not necessarily re-fetch after server-side deletions), and a stale scan
       // would wrongly keep dead aliases alive. Reloading also resets any lazy-rendering state.
       await page.goto(projectSubUrl(id, ""), { waitUntil: "domcontentloaded" });
-      await flowLocators(page).promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
-      await page.waitForTimeout(1000);
+      await flowLocators(page).promptBox.first().waitFor({ state: "visible", timeout: patient(20000) }).catch(() => undefined);
+      await page.waitForTimeout(patient(1000));
       return collectMedia(page);
     },
 

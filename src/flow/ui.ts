@@ -1,5 +1,6 @@
+import { patient } from "./patience.js";
 import type { Locator, Page } from "playwright";
-import { GenerationFailedError, UiContractError } from "../errors.js";
+import { GenerationFailedError, GFlowError, UiContractError } from "../errors.js";
 import { normalizeName, resolveModel } from "./models.js";
 
 // Click the element marked with data-gflow-pick. The marking evaluate already proved the
@@ -9,7 +10,7 @@ import { normalizeName, resolveModel } from "./models.js";
 // rather than burning the 20s session default and silently giving up.
 async function clickMarked(page: Page): Promise<void> {
   const marked = page.locator('[data-gflow-pick="1"]').first();
-  await marked.click({ timeout: 4000 }).catch(() => marked.click({ force: true, timeout: 2000 }).catch(() => undefined));
+  await marked.click({ timeout: patient(4000) }).catch(() => marked.click({ force: true, timeout: 2000 }).catch(() => undefined));
   await page.evaluate(() => document.querySelector('[data-gflow-pick="1"]')?.removeAttribute("data-gflow-pick"));
 }
 
@@ -34,7 +35,7 @@ export async function pickOption(page: Page, pattern: RegExp): Promise<boolean> 
   );
   if (!marked) return false;
   await clickMarked(page);
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(patient(250));
   return true;
 }
 
@@ -116,14 +117,14 @@ export async function selectModelOption(page: Page, model: string): Promise<{ ch
   const res = resolveModel(items, model);
   if (res.match === undefined) {
     await page.keyboard.press("Escape").catch(() => undefined);
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(patient(300));
     return { error: res.error };
   }
   const index = items.findIndex((t) => t === res.match);
   const marked = page.locator(`[data-gflow-model="${index}"]`).first();
-  await marked.click({ timeout: 4000 }).catch(() => marked.click({ force: true, timeout: 2000 }).catch(() => undefined));
+  await marked.click({ timeout: patient(4000) }).catch(() => marked.click({ force: true, timeout: 2000 }).catch(() => undefined));
   await page.evaluate(() => document.querySelectorAll("[data-gflow-model]").forEach((e) => e.removeAttribute("data-gflow-model")));
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(patient(300));
   return { chosen: res.match };
 }
 
@@ -149,8 +150,8 @@ export async function pickModel(page: Page, model: string, reopen?: () => Promis
     await page
       .locator(MENU_ITEMS)
       .first()
-      .waitFor({ state: "visible", timeout: 3000 })
-      .catch(() => page.waitForTimeout(700));
+      .waitFor({ state: "visible", timeout: patient(3000) })
+      .catch(() => page.waitForTimeout(patient(700)));
     const picked = await selectModelOption(page, model);
     if (picked.error) {
       // A wrong name is not transient: retrying cannot fix it.
@@ -197,12 +198,12 @@ export async function setVideoLength(page: Page, seconds: number): Promise<boole
     });
   await slider.focus();
   await page.keyboard.press("Home");
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(patient(200));
   const min = await readSeconds();
   if (min === undefined) throw new UiContractError("Could not read the video length from the settings popover.");
   if (seconds < min) throw new UiContractError(`Video length ${seconds}s is below the minimum of ${min}s.`);
   for (let i = 0; i < seconds - min; i += 1) await page.keyboard.press("ArrowRight");
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(patient(300));
   const now = await readSeconds();
   if (now !== seconds) {
     throw new UiContractError(`Video length ${seconds}s is not available (the slider stops at ${now ?? "?"}s; it starts at ${min}s).`);
@@ -230,9 +231,9 @@ export interface SettingsInfo extends PopoverSettings {
 export async function describeSettings(page: Page, settingsButton: Locator, mode: "image" | "video"): Promise<SettingsInfo> {
   await dismissOpenLayers(page);
   await settingsButton.click({ force: true });
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(patient(700));
   await pickOption(page, mode === "video" ? /Video$/ : /Image$/);
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(patient(500));
 
   const current = await readPopoverSettings(page);
   const facts = await page.evaluate(() => {
@@ -269,7 +270,7 @@ export async function describeSettings(page: Page, settingsButton: Locator, mode
 
   let models: string[] = [];
   if (await pickOption(page, /arrow_drop_down/)) {
-    await page.locator(MENU_ITEMS).first().waitFor({ state: "visible", timeout: 3000 }).catch(() => undefined);
+    await page.locator(MENU_ITEMS).first().waitFor({ state: "visible", timeout: patient(3000) }).catch(() => undefined);
     models = (await tagModelItems(page)).map((t) => t.replace(/^[^\p{L}\p{N}]+/u, "").trim());
     await page.evaluate(() => document.querySelectorAll("[data-gflow-model]").forEach((e) => e.removeAttribute("data-gflow-model")));
   }
@@ -303,7 +304,7 @@ export async function dismissOpenLayers(page: Page): Promise<boolean> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     if ((await openLayers().catch(() => 0)) === 0) return true;
     await page.keyboard.press("Escape").catch(() => undefined);
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(patient(250));
   }
   if ((await openLayers().catch(() => 0)) === 0) return true;
 
@@ -311,7 +312,7 @@ export async function dismissOpenLayers(page: Page): Promise<boolean> {
   const backdrop = page.locator(".cdk-overlay-backdrop-showing, .cdk-overlay-backdrop").last();
   if (await backdrop.isVisible().catch(() => false)) {
     await backdrop.click({ force: true, timeout: 2000 }).catch(() => undefined);
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(patient(300));
   }
   return (await openLayers().catch(() => 0)) === 0;
 }
@@ -367,7 +368,7 @@ export async function navigateToProject(page: Page, projectName?: string): Promi
     // name/timestamp in a sibling label (projects are named by timestamp unless renamed),
     // so match the card whose surrounding label contains the name and open it by href.
     await page.goto(flowBase(), { waitUntil: "domcontentloaded" });
-    await page.locator('a[href*="/project/"]').first().waitFor({ state: "visible", timeout: 15000 }).catch(() => undefined);
+    await page.locator('a[href*="/project/"]').first().waitFor({ state: "visible", timeout: patient(15000) }).catch(() => undefined);
     const href = await page.evaluate((name) => {
       const linkSel = 'a[href*="/project/"]';
       for (const a of [...document.querySelectorAll(linkSel)]) {
@@ -383,7 +384,7 @@ export async function navigateToProject(page: Page, projectName?: string): Promi
     }, projectName);
     if (!href) throw new Error(`Could not find a Flow project matching "${projectName}".`);
     await page.goto(new URL(withAccountPrefix(href), FLOW_BASE).toString(), { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/\/project\/[0-9a-f-]+/i, { timeout: 20000 }).catch(() => undefined);
+    await page.waitForURL(/\/project\/[0-9a-f-]+/i, { timeout: patient(20000) }).catch(() => undefined);
     const opened = projectIdFromUrl(page.url());
     if (!opened) throw new Error(`Could not open project "${projectName}".`);
     return opened;
@@ -393,7 +394,7 @@ export async function navigateToProject(page: Page, projectName?: string): Promi
   const newProject = page.getByRole("button", { name: /new project/i }).first();
   if (await newProject.count()) {
     await newProject.click().catch(() => undefined);
-    await page.waitForURL(/\/project\/[0-9a-f-]+/i, { timeout: 20000 }).catch(() => undefined);
+    await page.waitForURL(/\/project\/[0-9a-f-]+/i, { timeout: patient(20000) }).catch(() => undefined);
   }
   const id = projectIdFromUrl(page.url());
   if (!id) throw new Error("No Flow project is open and one could not be created.");
@@ -411,7 +412,7 @@ export async function resolveExistingProject(page: Page, projectName?: string): 
 
   await page.goto(flowBase(), { waitUntil: "domcontentloaded" });
   const firstCard = page.locator('a[href*="/project/"]').first();
-  await firstCard.waitFor({ state: "visible", timeout: 15000 }).catch(() => undefined);
+  await firstCard.waitFor({ state: "visible", timeout: patient(15000) }).catch(() => undefined);
   const href = await firstCard.getAttribute("href").catch(() => null);
   const id = href ? projectIdFromUrl(href) : undefined;
   if (!id) throw new Error("No Flow project found. Pass --project or create one in Flow first.");
@@ -447,7 +448,7 @@ export async function pickOptionInSection(page: Page, sectionLabel: RegExp, patt
   );
   if (!marked) return false;
   await clickMarked(page);
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(patient(250));
   return true;
 }
 
@@ -457,17 +458,17 @@ export async function uploadMedia(page: Page, triggerText: RegExp, filePath: str
   const trigger = page.locator("button").filter({ hasText: triggerText }).first();
   await trigger.click().catch(() => undefined);
   const dialog = page.locator("[role=dialog],[aria-modal=true]").first();
-  await dialog.waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
+  await dialog.waitFor({ state: "visible", timeout: patient(10000) }).catch(() => undefined);
 
   const uploadButton = dialog.locator("button").filter({ hasText: /upload/i }).first();
   const [chooser] = await Promise.all([
-    page.waitForEvent("filechooser", { timeout: 15000 }),
+    page.waitForEvent("filechooser", { timeout: patient(15000) }),
     uploadButton.click()
   ]);
   await chooser.setFiles(filePath);
 
   const selected = dialog.locator('[role=option][aria-selected="true"]').first();
-  await selected.waitFor({ state: "visible", timeout: 30000 }).catch(async () => {
+  await selected.waitFor({ state: "visible", timeout: patient(30000) }).catch(async () => {
     await dialog.locator("[role=option]").first().click().catch(() => undefined);
   });
   await confirmPicker(page, dialog);
@@ -481,13 +482,13 @@ const PICKER = ".cdk-overlay-container";
 
 export async function pickAssetByName(page: Page, name: string, tab?: RegExp): Promise<void> {
   const options = page.locator(`${PICKER} [role=option]`);
-  await options.first().waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
+  await options.first().waitFor({ state: "visible", timeout: patient(10000) }).catch(() => undefined);
   if (tab) {
     await page.locator(`${PICKER} [role=tab]`).filter({ hasText: tab }).first().click().catch(() => undefined);
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(patient(600));
   }
   const wanted = options.filter({ has: page.getByText(name, { exact: true }) }).first();
-  const found = await wanted.waitFor({ state: "visible", timeout: 8000 }).then(() => true).catch(() => false);
+  const found = await wanted.waitFor({ state: "visible", timeout: patient(8000) }).then(() => true).catch(() => false);
   if (!found) {
     const titles = (await options.allInnerTexts()).map((t) => t.split("\n")[0]?.trim()).filter(Boolean).slice(0, 12);
     await dismissOpenLayers(page);
@@ -508,9 +509,9 @@ async function finishPick(page: Page, options: Locator): Promise<void> {
       await confirm.click();
       break;
     }
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(patient(200));
   }
-  await options.first().waitFor({ state: "hidden", timeout: 10000 }).catch(() => undefined);
+  await options.first().waitFor({ state: "hidden", timeout: patient(10000) }).catch(() => undefined);
 }
 
 /**
@@ -521,8 +522,8 @@ async function finishPick(page: Page, options: Locator): Promise<void> {
 export async function uploadViaPicker(page: Page, filePath: string): Promise<void> {
   const name = filePath.split(/[\\/]/).pop() ?? filePath;
   const upload = page.locator(`${PICKER} button`).filter({ hasText: /upload media/i }).first();
-  await upload.waitFor({ state: "visible", timeout: 10000 });
-  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10000 }), upload.click()]);
+  await upload.waitFor({ state: "visible", timeout: patient(10000) });
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: patient(10000) }), upload.click()]);
   await chooser.setFiles(filePath);
   const done = await page
     .waitForFunction(
@@ -531,11 +532,11 @@ export async function uploadViaPicker(page: Page, filePath: string): Promise<voi
         return Boolean(item) && !/uploading/i.test((item as HTMLElement).innerText);
       },
       name,
-      { timeout: 90000 }
+      { timeout: patient(90000) }
     )
     .then(() => true)
     .catch(() => false);
-  if (!done) throw new GenerationFailedError(`Flow did not finish uploading "${name}" (unsupported file, too large, or a network problem).`);
+  if (!done) throw new GFlowError("UPLOAD_FAILED", `Flow did not finish uploading "${name}" (unsupported file, a very large file, or a slow connection; set GFLOW_PATIENCE=6 to wait longer).`);
 }
 
 /** Flow serves the same image as `.../asb/<token>=s512-rw` (thumbnail), `=s1600-rw`, ...: the token is the identity. */
@@ -549,7 +550,7 @@ export const assetToken = (src: string): string => src.split("=")[0] ?? src;
  */
 export async function pickAssetBySrc(page: Page, tileSrc: string): Promise<void> {
   const options = page.locator(`${PICKER} [role=option]`);
-  await options.first().waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
+  await options.first().waitFor({ state: "visible", timeout: patient(10000) }).catch(() => undefined);
   const token = assetToken(tileSrc);
   let marked = false;
   for (let attempt = 0; attempt < 12 && !marked; attempt += 1) {
@@ -569,7 +570,7 @@ export async function pickAssetBySrc(page: Page, tileSrc: string): Promise<void>
         el.scrollTop = el.scrollTop + el.clientHeight;
       }
     });
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(patient(400));
   }
   if (!marked) {
     await dismissOpenLayers(page);
@@ -590,5 +591,5 @@ export async function addFromProject(page: Page, triggerText: RegExp, name: stri
 export async function confirmPicker(page: Page, dialog: Locator): Promise<void> {
   const confirm = dialog.locator("button").filter({ hasText: /add to (prompt|scene|character)/i }).first();
   await confirm.click();
-  await dialog.waitFor({ state: "hidden", timeout: 10000 });
+  await dialog.waitFor({ state: "hidden", timeout: patient(10000) });
 }

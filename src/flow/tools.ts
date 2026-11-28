@@ -1,3 +1,4 @@
+import { patient } from "./patience.js";
 import type { Page } from "playwright";
 import { GenerationBlockedError } from "../errors.js";
 import type { CreateToolInput, ToolAutomation, ToolResult, ToolSummary } from "./types.js";
@@ -17,11 +18,11 @@ export class ToolPage implements ToolAutomation {
     const projectId = await navigateToProject(this.page, input.project);
     await this.page.goto(projectSubUrl(projectId, "create-tool"), { waitUntil: "domcontentloaded" });
     const prompt = this.page.locator('[role="textbox"][contenteditable="true"]').first();
-    await prompt.waitFor({ state: "visible", timeout: 20000 });
+    await prompt.waitFor({ state: "visible", timeout: patient(20000) });
 
     if (input.preset) {
       await this.page.getByText(TOOL_PRESET_LABEL[input.preset]).first().click().catch(() => undefined);
-      await this.page.waitForTimeout(300);
+      await this.page.waitForTimeout(patient(300));
     }
     await prompt.click();
     await prompt.pressSequentially(input.prompt, { delay: 8 });
@@ -33,7 +34,7 @@ export class ToolPage implements ToolAutomation {
     const create = this.page.locator("button").filter({ hasText: /arrow_forward/ }).filter({ hasText: /create/i }).first();
     await create.click();
     // Building an applet can take a while; it ends by navigating into the tool.
-    await this.page.waitForURL(/\/(tool|tools)\//i, { timeout: 180000 }).catch(() => undefined);
+    await this.page.waitForURL(/\/(tool|tools)\//i, { timeout: patient(180000) }).catch(() => undefined);
     return { name: input.name ?? input.prompt.slice(0, 32), flowUrl: this.page.url() };
   }
 
@@ -41,7 +42,7 @@ export class ToolPage implements ToolAutomation {
     const projectId = await navigateToProject(this.page, project);
     await this.page.goto(projectSubUrl(projectId, "tools"), { waitUntil: "domcontentloaded" });
     await this.page.getByRole("tab", { name: /my tools/i }).first().click().catch(() => undefined);
-    await this.page.waitForTimeout(1200);
+    await this.page.waitForTimeout(patient(1200));
     // Each tool card holds a "Tool options" button; the name is a leaf <span> in the card's
     // title block (a sibling "by <author>" span follows). Climb from each options button to
     // the nearest ancestor that carries a plausible name span. (Classes are hashed, so we
@@ -69,8 +70,8 @@ export class ToolPage implements ToolAutomation {
   async openTool(name: string, project?: string): Promise<void> {
     await this.listTools(project); // navigates to /tools, My Tools tab
     const card = this.page.getByText(name, { exact: true }).first();
-    await card.waitFor({ state: "visible", timeout: 15000 });
+    await card.waitFor({ state: "visible", timeout: patient(15000) });
     await card.click();
-    await this.page.waitForTimeout(1500);
+    await this.page.waitForTimeout(patient(1500));
   }
 }
