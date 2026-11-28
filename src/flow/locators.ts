@@ -18,7 +18,9 @@ export function flowLocators(page: Page) {
       .or(page.locator("button", { hasText: "Create" }).filter({ hasText: /arrow_forward/ })),
     // The model/settings pill (e.g. "🍌 Nano Banana 2 / crop_16_9 / x2") opens the popover
     // with Image/Video mode, aspect ratio, output count and model.
-    settingsButton: page.locator("button").filter({ hasText: /crop_(16_9|9_16|square|portrait|landscape)/ }),
+    settingsButton: page
+      .locator('button[aria-label="Settings trigger"]')
+      .or(page.locator("button").filter({ hasText: /crop_(16_9|9_16|square|portrait|landscape)/ })),
     rateLimitMarker: page.getByText(/unusual activity|trying again too|rate limit/i),
     creditMarker: page.getByText(/run out of credits|insufficient credits|no credits left/i),
     blockedMarker: page.getByText(/can.?t help with|violates|content policy/i),

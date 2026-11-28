@@ -14,7 +14,8 @@ import { mediaIdForSrc, resultSrcs } from "./media.js";
 import type { GFlowJob } from "../jobs/schema.js";
 import type { FlowAutomation, FlowAutomationRunInput, FlowJobResult } from "./types.js";
 import { flowLocators } from "./locators.js";
-import { dismissOpenLayers, pickOption, pickModel, confirmPicker, navigateToProject } from "./ui.js";
+import { UiContractError } from "../errors.js";
+import { dismissOpenLayers, pickOption, pickModel, confirmPicker, navigateToProject, readPopoverSettings } from "./ui.js";
 
 // Flow's canonical home. It used to live at labs.google/fx/tools/flow, which still redirects here.
 export const FLOW_URL = "https://flow.google.com";
@@ -53,6 +54,15 @@ export class FlowPage implements FlowAutomation {
 
   async assertReady(): Promise<void> {
     const locators = flowLocators(this.page);
+
+    // Flow is a single-page app: right after a navigation neither marker exists yet. Give it a moment
+    // before concluding the session is signed out (a real login wall shows neither, so this just
+    // delays that verdict).
+    await locators.promptBox
+      .first()
+      .or(locators.dashboardMarker.first())
+      .waitFor({ state: "visible", timeout: 8000 })
+      .catch(() => undefined);
 
     // A signed-in session shows the Flow dashboard (project list) or, inside a project, the
     // prompt box. Either one means we are authenticated and ready.
@@ -189,7 +199,8 @@ export class FlowPage implements FlowAutomation {
 
     if (job.ratio && RATIO_ICON[job.ratio]) await pickOption(this.page, new RegExp(`^${RATIO_ICON[job.ratio]}`));
     if (job.type === "video" && job.duration) await pickOption(this.page, new RegExp(`^${job.duration}s$`));
-    await pickOption(this.page, job.outputs === 1 ? /^1x$/ : new RegExp(`^x${job.outputs}$`));
+    const outputsPattern = new RegExp(`^(x${job.outputs}|${job.outputs}x)$`);
+    await pickOption(this.page, outputsPattern);
     if (job.model) {
       // pickModel's retry dismisses every layer, including this popover — hand it a way back in.
       await pickModel(this.page, job.model, async () => {
@@ -198,9 +209,36 @@ export class FlowPage implements FlowAutomation {
       });
     }
 
+    await this.verifySettings(job, outputsPattern);
+
     // The model dropdown and the settings popover are separate layers; a single Escape can
     // leave one of them open over the prompt box, so close them all.
     await dismissOpenLayers(this.page);
+  }
+
+  // The picks above never throw (a missed label just returns false), so read the popover back
+  // and retry/fail instead of generating with stale settings. Model is verified in pickModel.
+  private async verifySettings(job: GFlowJob, outputsPattern: RegExp): Promise<void> {
+    const wantMode = job.type;
+    const check = async (): Promise<string[]> => {
+      const got = await readPopoverSettings(this.page);
+      const bad: string[] = [];
+      if (got.mode && got.mode !== wantMode) bad.push(`mode ${wantMode} (Flow has ${got.mode})`);
+      if (job.ratio && got.ratio && got.ratio !== job.ratio) bad.push(`ratio ${job.ratio} (Flow has ${got.ratio})`);
+      if (got.outputs !== undefined && got.outputs !== job.outputs) bad.push(`outputs x${job.outputs} (Flow has x${got.outputs})`);
+      return bad;
+    };
+    let bad = await check();
+    if (bad.length > 0) {
+      await pickOption(this.page, wantMode === "video" ? /Video$/ : /Image$/);
+      if (job.ratio && RATIO_ICON[job.ratio]) await pickOption(this.page, new RegExp(`^${RATIO_ICON[job.ratio]}`));
+      await pickOption(this.page, outputsPattern);
+      bad = await check();
+    }
+    if (bad.length > 0) {
+      await dismissOpenLayers(this.page);
+      throw new UiContractError(`Could not apply Flow setting(s): ${bad.join(", ")}.`);
+    }
   }
 
   // Frames mode: fill the Start/End frame slot. Clicking the slot opens the Add Media dialog;

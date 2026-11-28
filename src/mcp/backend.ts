@@ -185,6 +185,9 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
         id = idOrName.trim().toLowerCase();
         await page.goto(projectSubUrl(id, ""), { waitUntil: "domcontentloaded" });
         if (projectIdFromUrl(page.url()) !== id) throw new Error(`Could not open Flow project ${id}.`);
+        // domcontentloaded fires before Flow's UI renders; wait for it so the next job does not mistake a
+        // half-loaded page for a signed-out one.
+        await flowLocators(page).promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
       } else {
         id = await navigateToProject(page, idOrName); // throws if no card matches; never creates
       }

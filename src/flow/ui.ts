@@ -37,6 +37,43 @@ export async function pickOption(page: Page, pattern: RegExp): Promise<boolean> 
   return true;
 }
 
+export interface PopoverSettings {
+  mode?: "image" | "video";
+  ratio?: string;
+  outputs?: number;
+  model?: string;
+}
+
+// Read the current generation settings back out of the OPEN settings popover. Flow's controls are
+// radio-style toggles; a silent mis-click (the old "1x" vs "x1" label) leaves the previous value
+// in place and burns credits on the wrong generation, so callers verify against this.
+export async function readPopoverSettings(page: Page): Promise<PopoverSettings> {
+  return page.evaluate(() => {
+    const visible = (e: Element): boolean => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const on = (e: Element): boolean =>
+      ["aria-checked", "aria-pressed", "aria-selected"].some((a) => e.getAttribute(a) === "true") ||
+      e.parentElement?.classList.contains("mat-button-toggle-checked") === true;
+    const texts = [...document.querySelectorAll("[role=radio]")]
+      .filter((e) => visible(e) && on(e))
+      .map((e) => ((e as HTMLElement).innerText || e.textContent || "").replace(/\s+/g, " ").trim());
+    const out: { mode?: "image" | "video"; ratio?: string; outputs?: number; model?: string } = {};
+    for (const t of texts) {
+      if (/\bVideo$/i.test(t)) out.mode = "video";
+      else if (/\bImage$/i.test(t)) out.mode = "image";
+      const ratio = t.match(/(\d+:\d+)$/);
+      if (ratio) out.ratio = ratio[1];
+      const n = t.match(/^(?:x(\d)|(\d)x)$/);
+      if (n) out.outputs = Number(n[1] ?? n[2]);
+    }
+    const model = [...document.querySelectorAll("button")].find((b) => visible(b) && /arrow_drop_down/.test(b.textContent || ""));
+    if (model) out.model = (model.textContent || "").replace(/arrow_drop_down/, "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+    return out;
+  });
+}
+
 // Open a model dropdown (arrow_drop_down) and pick the option whose name matches
 // `model` with punctuation/spacing stripped, so "nano-banana-pro" matches "Nano Banana Pro".
 // Verified: after selecting, the dropdown trigger must show the requested model. A pick can
