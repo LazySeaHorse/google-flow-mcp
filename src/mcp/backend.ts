@@ -5,7 +5,6 @@ import { AgentPage } from "../flow/agent.js";
 import { CharacterPage } from "../flow/characters.js";
 import { EditPage, scrapeProjectMedia } from "../flow/edit.js";
 import { flowLocators } from "../flow/locators.js";
-import { readMediaRefs } from "../flow/media.js";
 import { FlowPage, isFlowUrl } from "../flow/page.js";
 import { ScenePage } from "../flow/scene.js";
 import type { AgentAutomation, CharacterAutomation, EditAutomation, FlowAutomation, ProjectMedia, SceneAutomation } from "../flow/types.js";
@@ -69,39 +68,66 @@ export interface RealBackendOptions {
 }
 
 const SCROLL_STEP_PAUSE_MS = 700;
-const SCROLL_MAX_STEPS = 40;
-const SCROLL_STABLE_ROUNDS = 3;
+const SCROLL_MAX_STEPS = 120;
+const SCROLL_STABLE_ROUNDS = 2;
 
 /**
- * Scroll every scrollable region (and the window) to the bottom until the number of Flow-hosted media
- * elements stops growing. Returns true when it stabilised, false if it gave up (so the caller must not
- * treat the scan as complete). Heuristic by design: Flow's grid container is not known in advance, so we
- * scroll every overflow container we can find.
+ * Collect every media tile of the project grid. Flow virtualises the grid: only tiles near the scroll position
+ * exist in the DOM, so a single scrape at one position sees a window, not the project. Walk the grid from top to
+ * bottom in overlapping steps, remembering each tile by media id, and stop when every scroll container is at
+ * its end and nothing new has appeared for a couple of rounds. `complete` is false if it gave up first, in which
+ * case the caller must not treat a missing id as deleted.
  */
-export async function scrollMediaToEnd(page: Page): Promise<boolean> {
-  const countMedia = async (): Promise<number> => (await readMediaRefs(page)).length;
-
-  let last = await countMedia();
-  let stable = 0;
-  for (let step = 0; step < SCROLL_MAX_STEPS; step++) {
-    await page.evaluate(() => {
-      window.scrollTo(0, document.body.scrollHeight);
+export async function collectMedia(page: Page): Promise<{ media: ProjectMedia[]; complete: boolean }> {
+  const found = new Map<string, ProjectMedia>();
+  const harvest = async (): Promise<void> => {
+    for (const item of await scrapeProjectMedia(page)) if (!found.has(item.id)) found.set(item.id, item);
+  };
+  // One pass over every scroll container (and the window): move it by `fraction` of its height (0 = to the top)
+  // and report whether all of them are now at their end.
+  const scrollAll = (mode: "top" | "step"): Promise<boolean> =>
+    page.evaluate((m) => {
+      let allAtEnd = true;
+      const regions: Array<Element | Window> = [window];
       for (const el of document.querySelectorAll("*")) {
         const style = getComputedStyle(el);
-        const scrollable = /(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 4;
-        if (scrollable) el.scrollTop = el.scrollHeight;
+        if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 4) regions.push(el);
       }
-    });
+      for (const region of regions) {
+        if (region instanceof Window) {
+          const doc = document.scrollingElement ?? document.documentElement;
+          if (m === "top") region.scrollTo(0, 0);
+          else region.scrollBy(0, Math.round(region.innerHeight * 0.8));
+          if (doc.scrollTop + region.innerHeight < doc.scrollHeight - 4) allAtEnd = false;
+        } else if (m === "top") {
+          region.scrollTop = 0;
+          allAtEnd = false;
+        } else {
+          region.scrollTop += Math.round(region.clientHeight * 0.8);
+          if (region.scrollTop + region.clientHeight < region.scrollHeight - 4) allAtEnd = false;
+        }
+      }
+      return allAtEnd;
+    }, mode);
+
+  await scrollAll("top");
+  await page.waitForTimeout(SCROLL_STEP_PAUSE_MS);
+  let stable = 0;
+  let last = -1;
+  for (let step = 0; step < SCROLL_MAX_STEPS; step++) {
+    await harvest();
+    const atEnd = await scrollAll("step");
     await page.waitForTimeout(SCROLL_STEP_PAUSE_MS);
-    const now = await countMedia();
-    stable = now === last ? stable + 1 : 0;
-    last = now;
+    stable = atEnd && found.size === last ? stable + 1 : 0;
+    last = found.size;
     if (stable >= SCROLL_STABLE_ROUNDS) {
-      await page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
-      return true;
+      await harvest();
+      await scrollAll("top");
+      return { media: [...found.values()], complete: true };
     }
   }
-  return false;
+  await scrollAll("top");
+  return { media: [...found.values()], complete: false };
 }
 
 export function createRealBackend(options: RealBackendOptions): FlowBackend {
@@ -208,8 +234,7 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
       await page.goto(projectSubUrl(id, ""), { waitUntil: "domcontentloaded" });
       await flowLocators(page).promptBox.first().waitFor({ state: "visible", timeout: 20000 }).catch(() => undefined);
       await page.waitForTimeout(1000);
-      const complete = await scrollMediaToEnd(page);
-      return { media: await scrapeProjectMedia(page), complete };
+      return collectMedia(page);
     },
 
     async readSettings(mode) {
