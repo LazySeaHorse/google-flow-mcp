@@ -168,6 +168,16 @@ async function harness(options: { visualTools?: boolean; project?: string | unde
       return state.project;
     },
     scanMedia: async () => state.scan,
+    readSettings: async (mode) => ({
+      mode,
+      model: mode === "image" ? "Nano Banana 2.1" : "Veo 3.1 - Fast",
+      ratio: "16:9",
+      outputs: 2,
+      cost: "0 credits",
+      models: mode === "image" ? ["Nano Banana Pro", "Nano Banana 2 Lite", "Nano Banana 2.1"] : ["Veo 3.1 - Fast", "Veo 3.1 - Quality"],
+      ratios: mode === "image" ? ["16:9", "4:3", "1:1", "3:4", "9:16"] : ["16:9", "9:16"],
+      durations: mode === "video" ? ["4s", "6s", "8s"] : []
+    }),
     screenshot: async () => sharp({ create: { width: 1280, height: 800, channels: 3, background: "#336699" } }).png().toBuffer(),
     close: async () => undefined
   };
@@ -204,7 +214,7 @@ describe("tool surface", () => {
     const withVisual = await harness({ visualTools: true });
     const names = (await withVisual.client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual(
-      ["create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "project", "resume_queue", "screenshot", "view_media"].sort()
+      ["create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "project", "resume_queue", "screenshot", "settings", "view_media"].sort()
     );
 
     const without = await harness({ visualTools: false });
@@ -341,6 +351,78 @@ describe("prompt guard", () => {
     await runToCompletion(h, "generate_video", { prompt: "clip" }); // alpha
     expect((await h.call("extend_scene", { media: "alpha", prompts: ["go to alpha"] })).isError).toBe(true);
     expect((await h.call("edit_media", { media: "alpha", prompt: "like alpha" })).isError).toBe(true);
+  });
+});
+
+describe("settings", () => {
+  it("shows Flow's live selection, the defaults and the valid options in a few lines", async () => {
+    const h = await harness();
+    const res = await h.call("settings");
+    expect(res.isError).toBe(false);
+    expect(res.text).toBe(
+      [
+        "flow: image · Nano Banana 2.1 · 16:9 · x2 · 0 credits",
+        "defaults(image): none (x1, Flow's model)",
+        "models: Nano Banana Pro, Nano Banana 2 Lite, Nano Banana 2.1",
+        "ratios: 16:9 4:3 1:1 3:4 9:16"
+      ].join("\n")
+    );
+  });
+
+  it("sets per-mode defaults from one terse string and applies them to generate_*", async () => {
+    const h = await harness();
+    const set = await h.call("settings", { set: "image pro 1:1 x3" });
+    expect(set.text).toContain("defaults(image): Nano Banana Pro 1:1 x3");
+
+    await runToCompletion(h, "generate_image", { prompt: "a quiet harbor" });
+    expect(h.state.runCalls[0]).toMatchObject({ model: "Nano Banana Pro", ratio: "1:1", outputs: 3 });
+
+    // an explicit argument beats the default; unspecified ones keep it
+    await runToCompletion(h, "generate_image", { prompt: "a loud market", ratio: "9:16" });
+    expect(h.state.runCalls[1]).toMatchObject({ model: "Nano Banana Pro", ratio: "9:16", outputs: 3 });
+
+    await h.call("settings", { set: "reset" });
+    await runToCompletion(h, "generate_image", { prompt: "a calm lake" });
+    expect(h.state.runCalls[2]).toMatchObject({ outputs: 1 });
+    expect(h.state.runCalls[2].model).toBeUndefined();
+  });
+
+  it("keeps image and video defaults separate and validates durations", async () => {
+    const h = await harness();
+    const set = await h.call("settings", { set: "video veo fast 8s x1" });
+    expect(set.text).toContain("defaults(video): Veo 3.1 - Fast x1 8s");
+    expect(set.text).toContain("durations: 4s 6s 8s");
+    expect((await h.call("settings")).text).toContain("defaults(image): none");
+
+    await runToCompletion(h, "generate_video", { prompt: "slow dolly" });
+    expect(h.state.runCalls[0]).toMatchObject({ type: "video", model: "Veo 3.1 - Fast", duration: 8, outputs: 1 });
+  });
+
+  it("rejects values Flow does not offer, listing the real options, and stores nothing", async () => {
+    const h = await harness();
+    const bad = await h.call("settings", { set: "imagen 4" });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain("No model matches");
+    expect(bad.text).toContain("Nano Banana Pro");
+
+    const ambiguous = await h.call("settings", { set: "nano banana 2" });
+    expect(ambiguous.isError).toBe(true);
+    expect(ambiguous.text).toContain("ambiguous");
+
+    expect((await h.call("settings", { set: "image 8s" })).text).toContain("only applies to video");
+    expect((await h.call("settings", { set: "x9" })).text).toContain("x1–x4");
+    expect((await h.call("settings")).text).toContain("defaults(image): none");
+  });
+
+  it("refuses changes while jobs are running instead of fighting them for the browser", async () => {
+    const h = await harness();
+    let release: () => void = () => undefined;
+    h.state.gate = new Promise<void>((r) => (release = r));
+    await h.call("generate_image", { prompt: "slow one" });
+    const res = await h.call("settings", { set: "x2" });
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain("QUEUE_BUSY");
+    release();
   });
 });
 

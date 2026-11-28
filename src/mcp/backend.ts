@@ -9,7 +9,7 @@ import { readMediaRefs } from "../flow/media.js";
 import { FlowPage, isFlowUrl } from "../flow/page.js";
 import { ScenePage } from "../flow/scene.js";
 import type { AgentAutomation, CharacterAutomation, EditAutomation, FlowAutomation, ProjectMedia, SceneAutomation } from "../flow/types.js";
-import { navigateToProject, projectIdFromUrl, projectSubUrl } from "../flow/ui.js";
+import { describeSettings, navigateToProject, projectIdFromUrl, projectSubUrl, type SettingsInfo } from "../flow/ui.js";
 import { isUuid } from "./registry.js";
 
 export class ProjectRequiredError extends GFlowError {
@@ -51,6 +51,8 @@ export interface FlowBackend {
    * of a lazily-rendered list). Only a complete scan may be used to retire aliases.
    */
   scanMedia(): Promise<{ media: ProjectMedia[]; complete: boolean }>;
+  /** Current selection and the valid options of Flow's settings popover for a mode (opens/closes it). */
+  readSettings(mode: "image" | "video"): Promise<SettingsInfo>;
   screenshot(): Promise<Buffer>;
   close(): Promise<void>;
 }
@@ -208,6 +210,12 @@ export function createRealBackend(options: RealBackendOptions): FlowBackend {
       await page.waitForTimeout(1000);
       const complete = await scrollMediaToEnd(page);
       return { media: await scrapeProjectMedia(page), complete };
+    },
+
+    async readSettings(mode) {
+      await ensureProject({ root: true });
+      const page = await pageOf();
+      return describeSettings(page, flowLocators(page).settingsButton.first(), mode);
     },
 
     async screenshot() {

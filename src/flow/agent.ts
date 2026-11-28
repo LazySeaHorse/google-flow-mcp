@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
+import { GenerationBlockedError, GenerationFailedError, UiContractError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { downloadResult } from "./download.js";
 import { lookupMedia, resultSrcs } from "./media.js";
@@ -51,7 +51,8 @@ export class AgentPage implements AgentAutomation {
   private async pickSectionModel(section: RegExp, model: string): Promise<void> {
     await pickOptionInSection(this.page, section, /arrow_drop_down/);
     await this.page.waitForTimeout(500);
-    await selectModelOption(this.page, model);
+    const picked = await selectModelOption(this.page, model);
+    if (picked.error) throw new UiContractError(`Could not select model "${model}": ${picked.error}`);
   }
 
   async addInstruction(input: AgentInstructionInput): Promise<void> {

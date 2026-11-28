@@ -17,6 +17,7 @@ import { parseImageJob, parseVideoJob } from "../jobs/schema.js";
 import type { FlowBackend } from "./backend.js";
 import type { MediaCatalog } from "./catalog.js";
 import { assertPromptClean } from "./guard.js";
+import { formatSettings, parseSettings, validateChanges, type Defaults, type Mode } from "./settings.js";
 import { SerialQueue, type JobRecord } from "./queue.js";
 import type { AliasRegistry } from "./registry.js";
 import { contactSheet, extractFrames, MAX_FRAMES, toSmallJpeg } from "./visual.js";
@@ -217,6 +218,9 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
 
   // ======================================================================= generation tools
 
+  // Session defaults set through `settings`; explicit generate_* arguments always win.
+  const defaults: Record<Mode, Defaults> = { image: {}, video: {} };
+
   const ratio = z.enum(["16:9", "4:3", "1:1", "3:4", "9:16"]);
   const force = z.boolean().optional().describe("Skip the check that blocks alias words inside prompts");
 
@@ -241,13 +245,16 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
       guarded(async () => {
         const projectId = await requireProject();
         assertPromptClean(args.prompt, registry.liveAliases(projectId), args.force);
+        const d = defaults.image;
+        const model = args.model ?? d.model;
+        const ratioChoice = args.ratio ?? d.ratio;
         const job = parseImageJob({
           type: "image",
           id: tmpJobId(),
           prompt: args.prompt,
-          model: args.model,
-          ratio: args.ratio,
-          outputs: args.outputs ?? 1,
+          model,
+          ratio: ratioChoice,
+          outputs: args.outputs ?? d.outputs ?? 1,
           character: args.characters ?? [],
           upscale: args.upscale
         });
@@ -255,7 +262,7 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           const pid = await backend.ensureProject({ root: true });
           const { flow } = await backend.automations();
           const result = await flow.runJob({ job, outDir: outDirFor(pid) });
-          return finalize(pid, result.artifacts, { prompt: args.prompt, model: args.model, ratio: args.ratio, type: "image" });
+          return finalize(pid, result.artifacts, { prompt: args.prompt, model, ratio: ratioChoice, type: "image" });
         });
         return text(queuedMessage(record));
       })
@@ -285,14 +292,18 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
       guarded(async () => {
         const projectId = await requireProject();
         assertPromptClean(args.prompt, registry.liveAliases(projectId), args.force);
+        const d = defaults.video;
+        const model = args.model ?? d.model;
+        const ratioChoice = args.ratio ?? d.ratio;
+        const durationChoice = args.duration ?? d.duration;
         const job = parseVideoJob({
           type: "video",
           id: tmpJobId(),
           prompt: args.prompt,
-          model: args.model,
-          ratio: args.ratio,
-          duration: args.duration,
-          outputs: args.outputs ?? 1,
+          model,
+          ratio: ratioChoice,
+          duration: durationChoice,
+          outputs: args.outputs ?? d.outputs ?? 1,
           startFrame: args.start_frame ? resolveFile(projectId, args.start_frame) : undefined,
           endFrame: args.end_frame ? resolveFile(projectId, args.end_frame) : undefined,
           character: args.characters ?? [],
@@ -304,9 +315,9 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
           const result = await flow.runJob({ job, outDir: outDirFor(pid) });
           return finalize(pid, result.artifacts, {
             prompt: args.prompt,
-            model: args.model,
-            ratio: args.ratio,
-            duration: args.duration,
+            model,
+            ratio: ratioChoice,
+            duration: durationChoice,
             type: "video"
           });
         });
@@ -491,6 +502,40 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
         const reason = queue.haltReason;
         queue.resume();
         return text(reason ? `queue resumed (was halted: ${reason})` : "queue was not halted");
+      })
+  );
+
+  server.registerTool(
+    "settings",
+    {
+      title: "Generation settings",
+      description:
+        'Show or set generation defaults with a terse string, order-free: mode (image|video), model words, ratio (16:9), count (x2), duration (8s), or "reset". ' +
+        'E.g. "image pro 1:1 x2", "video veo fast 8s". Bare "video" just lists that mode\'s options. Defaults apply to generate_* calls that omit the value.',
+      inputSchema: { set: z.string().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    },
+    (args) =>
+      guarded(async () => {
+        const parsed = parseSettings(args.set ?? "");
+        const mode: Mode = parsed.mode ?? "image";
+        const wantsValues = parsed.modelQuery !== undefined || Object.keys(parsed.changes).length > 0;
+        const hasChanges = parsed.reset || wantsValues;
+        if (queue.busy) {
+          if (hasChanges) {
+            return failure(new GFlowError("QUEUE_BUSY", "Jobs are running or queued; change settings once they finish."));
+          }
+          return text(`${formatSettings(mode, undefined, defaults[mode])}\n(Flow not queried while jobs run)`);
+        }
+        await requireProject();
+        const info = await queue.exclusive(() => backend.readSettings(mode));
+        if (parsed.reset) defaults[mode] = {};
+        if (wantsValues) {
+          const checked = validateChanges(mode, parsed, info);
+          if (checked.error !== undefined) return failure(new GFlowError("BAD_SETTING", checked.error));
+          defaults[mode] = { ...defaults[mode], ...checked.defaults };
+        }
+        return text(formatSettings(mode, info, defaults[mode]));
       })
   );
 

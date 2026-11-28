@@ -1,5 +1,6 @@
 import type { Locator, Page } from "playwright";
 import { UiContractError } from "../errors.js";
+import { normalizeName, resolveModel } from "./models.js";
 
 // Click the element marked with data-gflow-pick. The marking evaluate already proved the
 // element is attached, visible and sized, so when the normal click cannot pass Playwright's
@@ -74,14 +75,52 @@ export async function readPopoverSettings(page: Page): Promise<PopoverSettings> 
   });
 }
 
-// Open a model dropdown (arrow_drop_down) and pick the option whose name matches
-// `model` with punctuation/spacing stripped, so "nano-banana-pro" matches "Nano Banana Pro".
-// Verified: after selecting, the dropdown trigger must show the requested model. A pick can
+const MENU_ITEMS = "[role=menuitem],[role=option],[role=menuitemradio]";
+
+// Visible items of the currently open model menu, each tagged data-gflow-model="<index>" so one can be
+// clicked by position. Falls back to loose elements for dropdowns that are not role=menu/listbox.
+async function tagModelItems(page: Page): Promise<string[]> {
+  return page.evaluate((sel) => {
+    const visible = (e: Element): boolean => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    document.querySelectorAll("[data-gflow-model]").forEach((e) => e.removeAttribute("data-gflow-model"));
+    let items = [...document.querySelectorAll(sel)].filter(visible);
+    if (items.length === 0) items = [...document.querySelectorAll("button,li")].filter(visible);
+    items.forEach((e, i) => e.setAttribute("data-gflow-model", String(i)));
+    return items.map((e) => ((e as HTMLElement).innerText || e.textContent || "").replace(/\s+/g, " ").trim());
+  }, MENU_ITEMS);
+}
+
+// Choose a model from an ALREADY-OPEN model menu. Returns the option text that was clicked, or the
+// reason it could not be (no/ambiguous match, with the real options listed). Split out from pickModel so
+// callers that open the dropdown themselves (e.g. a section-scoped Agent Settings dropdown) don't
+// re-open and accidentally close it.
+export async function selectModelOption(page: Page, model: string): Promise<{ chosen?: string; error?: string }> {
+  const items = await tagModelItems(page);
+  const res = resolveModel(items, model);
+  if (res.match === undefined) {
+    await page.keyboard.press("Escape").catch(() => undefined);
+    await page.waitForTimeout(300);
+    return { error: res.error };
+  }
+  const index = items.findIndex((t) => t === res.match);
+  const marked = page.locator(`[data-gflow-model="${index}"]`).first();
+  await marked.click({ timeout: 4000 }).catch(() => marked.click({ force: true, timeout: 2000 }).catch(() => undefined));
+  await page.evaluate(() => document.querySelectorAll("[data-gflow-model]").forEach((e) => e.removeAttribute("data-gflow-model")));
+  await page.waitForTimeout(300);
+  return { chosen: res.match };
+}
+
+// Open a model dropdown (arrow_drop_down) and pick the option matching `model` (see resolveModel).
+// Verified: after selecting, the dropdown trigger must show exactly the chosen model. A pick can
 // fail silently (the option click swallows errors), and continuing would generate with the
 // previous model and waste credits — so retry once, then fail loudly. `reopen` restores the
 // container holding the dropdown (e.g. the settings popover, which the inter-attempt
 // dismissOpenLayers closes); callers whose dropdown sits directly on the page omit it.
 export async function pickModel(page: Page, model: string, reopen?: () => Promise<void>): Promise<void> {
+  let lastError = "";
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0) {
       await dismissOpenLayers(page);
@@ -91,62 +130,86 @@ export async function pickModel(page: Page, model: string, reopen?: () => Promis
       if (attempt === 0) return; // no model dropdown here (e.g. the fixture) — keep current settings
       break;
     }
-    // Wait for the menu's options to mount instead of a fixed pause (the settings popover is
-    // itself role=menu, but only the model menu has menuitem children). Fall through on
-    // timeout so a markup change degrades to the old fixed-wait behavior.
+    // Wait for the menu's options to mount instead of a fixed pause. Fall through on timeout so a
+    // markup change degrades to the old fixed-wait behavior.
     await page
-      .locator("[role=menu][data-state=open] [role=menuitem]")
+      .locator(MENU_ITEMS)
       .first()
       .waitFor({ state: "visible", timeout: 3000 })
       .catch(() => page.waitForTimeout(700));
-    await selectModelOption(page, model);
-    if (await modelTriggerShows(page, model)) return;
+    const picked = await selectModelOption(page, model);
+    if (picked.error) {
+      // A wrong name is not transient: retrying cannot fix it.
+      await dismissOpenLayers(page);
+      throw new UiContractError(`Could not select model "${model}": ${picked.error}`);
+    }
+    if (picked.chosen && (await modelTriggerShows(page, picked.chosen))) return;
+    lastError = "the selection did not take effect";
   }
   // Leave no half-open layers behind: a popover left over the prompt box would silently
   // poison the next command's applySettings.
   await dismissOpenLayers(page);
-  throw new UiContractError(`Could not select model "${model}" in Flow. Check the model name against the models Flow currently offers.`);
+  throw new UiContractError(`Could not select model "${model}" in Flow${lastError ? ` (${lastError})` : ""}.`);
 }
 
-// True when a visible model-dropdown trigger (the arrow_drop_down button) displays `model`,
-// i.e. the selection actually took effect.
-async function modelTriggerShows(page: Page, model: string): Promise<boolean> {
-  const target = model.toLowerCase().replace(/[^a-z0-9]/g, "");
+// True when a visible model-dropdown trigger (the arrow_drop_down button) displays exactly `chosen`
+// (exact, so "Nano Banana 2" is not satisfied by a trigger still showing "Nano Banana 2.1").
+async function modelTriggerShows(page: Page, chosen: string): Promise<boolean> {
+  const target = normalizeName(chosen);
   return page.evaluate((t) => {
-    const norm = (s: string | null) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const norm = (s: string | null) => (s || "").replace(/arrow_drop_down/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
     return [...document.querySelectorAll("button")]
       .filter((b) => {
         const r = b.getBoundingClientRect();
         return r.width > 0 && r.height > 0 && /arrow_drop_down/.test(b.textContent || "");
       })
-      .some((b) => norm(b.textContent).includes(t));
+      .some((b) => norm(b.textContent) === t);
   }, target);
 }
 
-// Choose a model from an ALREADY-OPEN model menu (matches the option whose name equals
-// `model` with punctuation/spacing stripped). Split out from pickModel so callers that
-// open the dropdown themselves (e.g. a section-scoped Agent Settings dropdown) don't
-// re-open and accidentally close it.
-export async function selectModelOption(page: Page, model: string): Promise<void> {
-  const target = model.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const marked = await page.evaluate((t) => {
-    const norm = (s: string | null) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-    const el = [...document.querySelectorAll("[role=option],[role=menuitem],[role=menuitemradio],button,li")]
-      .filter((e) => {
-        const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      })
-      .find((e) => t.length > 2 && norm(e.textContent).includes(t));
-    if (!el) return false;
-    el.setAttribute("data-gflow-pick", "1");
-    return true;
-  }, target);
-  if (marked) {
-    await clickMarked(page);
-  } else {
-    await page.keyboard.press("Escape").catch(() => undefined);
+export interface SettingsInfo extends PopoverSettings {
+  models: string[];
+  ratios: string[];
+  /** Video only, e.g. ["4s","6s","8s"]. */
+  durations: string[];
+  /** Flow's own cost line, e.g. "0 credits". */
+  cost?: string;
+}
+
+// Open the settings popover in `mode` and report what is selected and what is on offer, so an agent can
+// choose valid values without looking at the screen. Switching mode is harmless: every job re-applies it.
+export async function describeSettings(page: Page, settingsButton: Locator, mode: "image" | "video"): Promise<SettingsInfo> {
+  await dismissOpenLayers(page);
+  await settingsButton.click({ force: true });
+  await page.waitForTimeout(700);
+  await pickOption(page, mode === "video" ? /Video$/ : /Image$/);
+  await page.waitForTimeout(500);
+
+  const current = await readPopoverSettings(page);
+  const facts = await page.evaluate(() => {
+    const visible = (e: Element): boolean => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const radios = [...document.querySelectorAll("[role=radio]")]
+      .filter(visible)
+      .map((e) => ((e as HTMLElement).innerText || e.textContent || "").replace(/\s+/g, " ").trim());
+    const body = [...document.querySelectorAll(".cdk-overlay-container")].map((e) => (e as HTMLElement).innerText || "").join(" ");
+    return {
+      ratios: radios.map((t) => t.match(/(\d+:\d+)$/)?.[1]).filter((t): t is string => Boolean(t)),
+      durations: radios.filter((t) => /^\d+s$/.test(t)),
+      cost: body.match(/will use\s+([\d.,]+\s+credits?)/i)?.[1]
+    };
+  });
+
+  let models: string[] = [];
+  if (await pickOption(page, /arrow_drop_down/)) {
+    await page.locator(MENU_ITEMS).first().waitFor({ state: "visible", timeout: 3000 }).catch(() => undefined);
+    models = (await tagModelItems(page)).map((t) => t.replace(/^[^\p{L}\p{N}]+/u, "").trim());
+    await page.evaluate(() => document.querySelectorAll("[data-gflow-model]").forEach((e) => e.removeAttribute("data-gflow-model")));
   }
-  await page.waitForTimeout(300);
+  await dismissOpenLayers(page);
+  return { ...current, ...facts, models };
 }
 
 // Close every lingering Radix layer (settings popover, model dropdown, tooltips). Escape
