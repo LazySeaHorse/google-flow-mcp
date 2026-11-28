@@ -3,7 +3,7 @@ import type { Page } from "playwright";
 import { GenerationBlockedError, GenerationFailedError } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { downloadResult } from "./download.js";
-import { lookupMedia, readMediaRefs, resultSrcs } from "./media.js";
+import { findMediaSrc, lookupMedia, readMediaRefs, resultSrcs } from "./media.js";
 import { flowLocators } from "./locators.js";
 import type { EditAutomation, EditMediaInput, EditMediaResult, FlowArtifact, ProjectMedia } from "./types.js";
 import { addFromProject, projectSubUrl, resolveExistingProject, uploadMedia } from "./ui.js";
@@ -89,9 +89,8 @@ export class EditPage implements EditAutomation {
     return { mediaId: input.mediaId, artifacts, flowUrl: this.page.url() };
   }
 
-  private async findMediaById(mediaId: string): Promise<string | undefined> {
-    const refs = await readMediaRefs(this.page);
-    return (refs.find((r) => r.id === mediaId) ?? refs.find((r) => r.src.includes(mediaId)))?.src;
+  private findMediaById(mediaId: string): Promise<string | undefined> {
+    return findMediaSrc(this.page, mediaId);
   }
 
   private async openMediaForEdit(src: string): Promise<void> {

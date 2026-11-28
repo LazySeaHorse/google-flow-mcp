@@ -45,6 +45,29 @@ export async function resultSrcs(page: Page, type?: "image" | "video", opts: { a
   return refs.filter((r) => !type || r.type === type).map((r) => r.src);
 }
 
+/**
+ * Wait for the tile of `mediaId` to be rendered and return its src. Right after navigation Flow's grid has not
+ * drawn yet, and a long grid is virtualised (off-screen tiles do not exist), so keep nudging every scroll
+ * container a page at a time (wrapping to the top at the bottom) until the tile shows up or time runs out.
+ */
+export async function findMediaSrc(page: Page, mediaId: string, timeoutMs = 20000): Promise<string | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const refs = await readMediaRefs(page);
+    const hit = refs.find((r) => r.id === mediaId) ?? refs.find((r) => r.src.includes(mediaId));
+    if (hit) return hit.src;
+    if (Date.now() >= deadline) return undefined;
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll("*")) {
+        if (!/(auto|scroll)/.test(getComputedStyle(el).overflowY) || el.scrollHeight <= el.clientHeight + 4) continue;
+        const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+        el.scrollTop = atBottom ? 0 : el.scrollTop + el.clientHeight;
+      }
+    });
+    await page.waitForTimeout(600);
+  }
+}
+
 /** What the element currently rendering `src` is: its media UUID (legacy URLs are parsed as a fallback) and type. */
 export async function lookupMedia(page: Page, src: string): Promise<{ id?: string; type: "image" | "video" }> {
   const ref = (await readMediaRefs(page, { allowData: true })).find((r) => r.src === src);
