@@ -97,17 +97,20 @@ generate_image(prompt="both kites in one sky", refs=["ledger", "tenor"])
 ```
 
 The `settings` text uses words in any order: a mode (`image` or `video`), model words,
-a ratio (`16:9`), a count (`x2`), or `reset`.
+a ratio (`16:9`), a count (`x2`), a thinking level (`low`, `medium`, `high`),
+a resolution (`720p`), a length (`5s`), or `reset`.
+Thinking level, resolution and length depend on your plan and on the model. `settings` shows what is available.
 The tool checks the words against the list that Flow shows. If a word is wrong, it shows the real choices.
 
 ## Safe use
 
 - The tool cannot make a new project. Make the project in Flow, then select it with `project`.
+- If you are signed in to more than one Google account, pass the project id. The tool finds the account that owns it (Flow uses `/u/1/...` for the second account). Use `project(set="...", account=1)` to choose the account yourself.
 - Flow shows the credit cost in `settings`. Images showed 0 credits on the test account. Video costs credits. Ask before you make video.
 - Flow can refuse jobs that come too fast. It shows "unusual activity" and does not charge you.
   The queue stops. Wait a few minutes, then use `resume_queue`.
 - The tool waits 6 seconds between jobs. Change this with `GFLOW_JOB_GAP_MS`.
-- 4K download needs a paid plan. 1K and 2K work.
+- 4K download needs a higher plan than Pro. If you ask for 4K, the tool saves 2K and says so in the job result. 1K and 2K work.
 - Flow changes its page often. If a step fails with `UI_CONTRACT`, report the error.
 - This tool is not made by Google. Follow the Google terms of use.
 
