@@ -39,6 +39,7 @@ Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
   `screenshot` is for debugging a stuck run.
 - Prefer defaults via `settings` over repeating `model`/`ratio`/`outputs` on every call. Explicit arguments win.
 - `list(kind="media")` is cached and paginated; `refresh=true` rescans Flow (slow).
+- Downloads are 1K by default; `upscale="2k"` gives 2752×1536 for 16:9. 4K needs a paid plan.
 
 ## Cost and safety
 
@@ -54,6 +55,8 @@ Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
 
 `generate_image(prompt="…", refs=["lookup","noun","manner"])` attaches existing project images (aliases) as
 references, by dragging their tiles onto the prompt bar, then generates a new image from them plus the prompt.
+`refs` also takes **local file paths** (png/jpg/webp): they are uploaded first, once per call. To upload without
+generating, use `upload(files=[…])`; it returns an alias per file for `refs`, `edit_media` and `view_media`.
 Refer to them in the prompt by what they show ("the robot", "the lantern"), not by alias. An original that was
 edited is hidden behind its newer version; use the newer alias.
 
