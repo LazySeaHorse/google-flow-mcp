@@ -61,7 +61,8 @@ export function isQueueHardStop(error: unknown): boolean {
 const INSTRUCTIONS =
   "Controls Google Flow in the user's own browser window, which they are already watching. " +
   "Media are named by short alias words (e.g. 'ledger'); pass them only in media/ref parameters, never inside prompt text. " +
-  "Generation runs as background jobs: submit, then poll get_job. " +
+  "Generation runs as background jobs: submit, then poll get_job (several ids at once). " +
+  "Call settings first to see the models/ratios Flow offers and to set defaults in one terse string; generate_image takes a list of prompts to batch. " +
   "Tools return text and file paths only; images come back solely from view_media/screenshot, so call those only when the user asks or visual verification is truly needed.";
 
 // --------------------------------------------------------------------------- small helpers

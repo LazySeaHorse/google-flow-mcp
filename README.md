@@ -4,7 +4,7 @@
 
 # gflow-cli
 
-**Generate images and videos with [Google Flow](https://labs.google/fx/tools/flow) from your terminal.**
+**Generate images and videos with [Google Flow](https://flow.google.com) from your terminal.**
 
 `gflow` drives Flow inside your own logged-in Google Chrome, so it works as a normal, human
 browser session — no private APIs, no login bypass.
@@ -24,8 +24,8 @@ browser session — no private APIs, no login bypass.
 
 ## Features
 
-- 🖼️ **Image generation** — Nano Banana 2 / Pro, Imagen 4
-- 🎬 **Video generation** — Omni Flash, Veo 3.1 (Lite / Fast / Quality)
+- 🖼️ **Image generation** — Nano Banana Pro / 2.1 / 2 Lite
+- 🎬 **Video generation** — Omni Flash, Veo 3.1 (Lite / Fast / Quality)  _(model menus change; `settings` in the MCP server lists what Flow offers today)_
 - 🎞️ **Frames mode** — animate between a first and last frame image
 - 🎛️ **Full control** — model, aspect ratio, duration, output count
 - 📦 **Batch pipelines** — run many jobs from a YAML file
@@ -125,7 +125,7 @@ Attaches to your Flow window (or launches one) and confirms you're signed in and
 | --- | --- | --- |
 | `--id <id>` | _required_ | Job id (used in output filenames) |
 | `--prompt <text>` | _required_ | Generation prompt |
-| `--model <name>` | Flow default | `Nano Banana 2`, `Nano Banana Pro`, `Imagen 4` |
+| `--model <name>` | Flow default | `Nano Banana Pro`, `Nano Banana 2 Lite`, `Nano Banana 2.1` |
 | `--ratio <ratio>` | Flow default | `16:9`, `4:3`, `1:1`, `3:4`, `9:16` |
 | `--outputs <n>` | `1` | Number of images (1–4) |
 | `--character <name...>` | — | Reference one or more saved characters |
@@ -145,7 +145,7 @@ All `image` options apply, plus:
 | --- | --- | --- |
 | `--model <name>` | `Omni Flash` | `Omni Flash`, `Veo 3.1 - Lite/Fast/Quality` |
 | `--ratio <ratio>` | Flow default | `16:9`, `9:16` |
-| `--duration <seconds>` | Flow default | `4`, `6`, `8`, `10` |
+| `--duration <seconds>` | Flow default | Only if the model offers a choice; current Flow fixes the length per model (e.g. 8s) |
 | `--start-frame <path>` | — | First-frame image (enables **Frames** mode) |
 | `--end-frame <path>` | — | Last-frame image (Frames mode) |
 | `--character <name...>` | — | Reference one or more saved characters |
@@ -408,9 +408,10 @@ claude mcp add gflow -e GFLOW_HOME="$HOME/.gflow-home" -- gflow mcp
 
 | Tool | Purpose |
 | --- | --- |
-| `generate_image`, `generate_video` | Queue a generation (model, ratio, duration, outputs, characters, frames, upscale) |
+| `settings` | Show/set defaults from one terse string (`"image pro 1:1 x2"`, `"video veo fast"`); lists the models/ratios Flow offers now and the credit cost |
+| `generate_image`, `generate_video` | Queue a generation (model, ratio, outputs, characters, frames, upscale). `generate_image` takes a list of prompts to batch |
 | `edit_media`, `extend_scene`, `create_character` | Edit by alias, build long scenes, make reusable characters |
-| `get_job`, `resume_queue` | Poll jobs; resume a halted queue |
+| `get_job`, `resume_queue` | Poll one, several (`j1,j2`) or all jobs; resume a halted queue |
 | `list` | `media` (cached; `refresh` rescans), `scenes`, `characters`; paginated |
 | `project` | Show or switch the active project (pinned by id, never created implicitly) |
 | `view_media`, `screenshot` | Opt-in image tools |
@@ -437,6 +438,8 @@ out/
 | Variable | Purpose |
 | --- | --- |
 | `GFLOW_CHROME_PATH` | Path to the Google Chrome executable |
+| `GFLOW_JOB_GAP_MS` | MCP server: minimum pause between jobs (default `6000`, `0` disables) |
+| `GFLOW_HOME` | Where the browser profile and MCP state live (use the same value for `auth login` and the MCP server) |
 
 Use `--profile <name>` across commands to keep separate logged-in sessions.
 
@@ -447,6 +450,10 @@ Use `--profile <name>` across commands to keep separate logged-in sessions.
   happen in a browser without remote debugging. Update to the latest version if you still hit it.
 - **"Google Flow login is required"** — run `gflow auth login`, finish signing in, then re-run.
 - **Chrome won't start / wrong path** — set `GFLOW_CHROME_PATH`.
+- **`RATE_LIMITED` / "We noticed some unusual activity"** — Flow failed a generation (you are not charged) and gflow
+  halted its queue on purpose. Wait a few minutes, `resume_queue`, and keep batches modest; the MCP server already
+  waits `GFLOW_JOB_GAP_MS` (default 6000) between jobs.
+- **Chrome in `~/Applications`** — found automatically (after `/Applications`); otherwise set `GFLOW_CHROME_PATH`.
 - **A generation step can't find a control** — Flow's UI changes over time; open an issue with the
   command you ran.
 

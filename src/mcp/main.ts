@@ -58,6 +58,11 @@ export async function runMcpServer(options: McpMainOptions): Promise<void> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+  // The SDK's stdio transport does not notice the client going away. Without this, the open Chrome connection keeps
+  // the process alive as an orphan after the MCP client exits (and, without one, Node exits with an
+  // "unsettled top-level await" warning instead of closing cleanly).
+  process.stdin.once("end", shutdown);
+  process.stdin.once("close", shutdown);
 
   await server.connect(transport);
   console.error(`gflow mcp: ready (profile=${options.profile}, visual tools ${visualTools ? "on" : "off"})`);
