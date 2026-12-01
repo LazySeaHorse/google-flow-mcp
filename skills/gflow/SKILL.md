@@ -43,6 +43,7 @@ Then use **aliases** (one bland word, e.g. `ledger`) to refer to results:
 - One image per prompt (`x1`) is the default. Use `x2`+ only when the user asks for more. `queued (image, x1 each)` confirms the count; the `flow:` line in `settings` is Flow's own screen state, not what jobs use.
 - Prompts keep their line breaks, so one instruction per line is fine. Long prompts (thousands of characters) are fine too.
 - Every image goes into the user's Flow project and stays there. Do not re-run an unchanged prompt hoping for a different result: look at one image first (`view_media`), change the prompt, then run again. Upload a local file once (`upload`) and use its alias; a file path in `refs` is reused only while the server runs.
+- Video costs credits (a 3 s Omni clip is about 9). Queue a few clips at a time, not a long batch: a job runs for as long as Flow takes, and `cancel` only stops jobs that have not started.
 - Prefer defaults via `settings` over repeating `model`/`ratio`/`outputs` on every call. Explicit arguments win.
 - `list(kind="media")` is cached and paginated; `refresh=true` rescans Flow (slow). `list(kind="characters")` and
   `scenes` use the browser, so they return `QUEUE_BUSY` while a job runs; wait for the jobs first.

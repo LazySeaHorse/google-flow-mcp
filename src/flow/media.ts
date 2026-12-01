@@ -27,11 +27,18 @@ export async function readMediaRefs(page: Page, opts: { allowData?: boolean } = 
     for (const el of [...document.querySelectorAll("img, video")] as Array<HTMLImageElement | HTMLVideoElement>) {
       const src = el.currentSrc || el.src || "";
       if (!src) continue;
-      const type = el.tagName === "VIDEO" ? "video" : "image";
+      // A finished video shows up in the grid as `<flow-video-tile><img alt="Generated video thumbnail">` first and
+      // gets a `<video aria-label="Generated video">` once it is on screen. Neither carries data-media-id (images
+      // do), and both share one /asb/ token, so the token is the identity. Reading only <video> missed clips that
+      // had not mounted yet; reading only data-media-id missed them entirely, and a generated clip sat "running"
+      // until its 30 minute timeout.
+      const videoTile = el.tagName === "VIDEO" || !!el.closest("flow-video-tile") || /video thumbnail/i.test((el as HTMLImageElement).alt ?? "");
+      const type = videoTile ? "video" : "image";
       const tagged = el.getAttribute("data-media-id") || undefined;
       const legacy = /media\.getMediaUrlRedirect/.test(src) && (type === "video" || !/mediaUrlType=/.test(src));
       const inline = allowData && type === "image" && src.startsWith("data:");
-      if (!tagged && !legacy && !inline) continue;
+      const asbVideo = type === "video" && /\/asb\//.test(src);
+      if (!tagged && !legacy && !inline && !asbVideo) continue;
       const id = tagged ?? src.match(/[?&]name=([0-9a-f-]+)/i)?.[1];
       const label = el.closest("[role=group][aria-label]")?.getAttribute("aria-label")?.trim() || undefined;
       out.push({ id, src, type, alt: (el as HTMLImageElement).alt ?? "", label });
@@ -40,17 +47,22 @@ export async function readMediaRefs(page: Page, opts: { allowData?: boolean } = 
   }, opts.allowData ?? false);
 }
 
-/** Stable identity of a result: its media UUID when the element exposes one, else its src. */
-export const mediaKey = (r: { id?: string; src: string }): string => r.id ?? r.src;
+/** An /asb/ URL without its size/format suffix (`=s512-rw`, `=mm,22,15`) or query: the part that stays the same. */
+const stableSrc = (src: string): string => (/\/asb\//.test(src) ? src.split("?")[0].split("=")[0] : src);
+
+/** Stable identity of a result: its media UUID when the element exposes one (videos do not), else its src. */
+export const mediaKey = (r: { id?: string; src: string }): string => r.id ?? stableSrc(r.src);
 
 /**
  * What a project held before a job submitted. Jobs then look for media that are not in it.
  *
  * Flow's grid is virtualised: a project with 120 images renders about 30 of them. A snapshot of only what is
- * rendered misses the other 90, and when the grid shifts after submit those old images get drawn and look like
- * brand-new results. That returned a years-old "Japan" flyer as the result of a "Belgrade" prompt. So the
- * snapshot scrolls the whole grid first (`complete`). If that is not possible in time, `top` (the newest tile,
- * which Flow lists first) is a fallback guard: only media drawn above it can be new.
+ * rendered misses the rest, and when the grid shifts after submit, old images get drawn and look like brand-new
+ * results (a "Belgrade" prompt returned an old "Japan" flyer). But Flow lists the newest media first, so a new
+ * result can only appear above the old newest tile. The snapshot therefore does not need the whole grid: it scrolls
+ * a few screens deep (`maxPages`), and remembers `top`, the newest old tile. If it reached the end of the grid it
+ * is `complete` and plain set difference is exact. If not, only media drawn above `top` count as new, so a huge
+ * project costs a few screens, not a full scan.
  */
 export interface MediaSnapshot {
   keys: Set<string>;
@@ -82,14 +94,17 @@ const scrollGrid = (page: Page, mode: "top" | "step"): Promise<boolean> =>
     return allAtEnd;
   }, mode);
 
+/** Scroll the grid back to its newest end. */
+export const scrollGridToTop = (page: Page): Promise<boolean> => scrollGrid(page, "top");
+
 /**
- * Identities of everything in the project, found by scrolling the whole grid (see MediaSnapshot). Leaves the
- * grid scrolled back to the top. Bounded by `budgetMs`; a huge project returns `complete: false`.
+ * Identities of the newest media in the project (see MediaSnapshot). Leaves the grid scrolled to the top.
+ * `maxPages` bounds how many screens it scrolls down; reaching the end earlier makes the snapshot complete.
  */
 export async function snapshotKeys(
   page: Page,
   type?: "image" | "video",
-  opts: { allowData?: boolean; budgetMs?: number } = {}
+  opts: { allowData?: boolean; maxPages?: number } = {}
 ): Promise<MediaSnapshot> {
   const keys = new Set<string>();
   const harvest = async (): Promise<string | undefined> => {
@@ -104,11 +119,11 @@ export async function snapshotKeys(
   await scrollGrid(page, "top");
   await page.waitForTimeout(patient(400));
   const top = await harvest();
-  const deadline = Date.now() + (opts.budgetMs ?? patient(30000));
+  const maxPages = opts.maxPages ?? 3;
   let complete = false;
   let stable = 0;
   let last = -1;
-  while (Date.now() < deadline) {
+  for (let step = 0; step < maxPages; step += 1) {
     const atEnd = await scrollGrid(page, "step");
     await page.waitForTimeout(patient(350));
     await harvest();
@@ -124,21 +139,25 @@ export async function snapshotKeys(
   return makeSnapshot(keys, complete, top);
 }
 
-/** Srcs of results whose identity is not in `before`, one per identity, in DOM order. */
+/**
+ * Srcs of results whose identity is not in `before`, one per identity, in DOM order. With a partial snapshot,
+ * only media above the old newest tile count; if that tile is not drawn right now (the grid is scrolled away) the
+ * answer is "cannot tell yet", never a guess.
+ */
 export async function newResultSrcs(
   page: Page,
   before: MediaSnapshot,
   type?: "image" | "video",
   opts: { allowData?: boolean } = {}
 ): Promise<string[]> {
+  const refs = (await readMediaRefs(page, opts)).filter((r) => !type || r.type === type);
+  const guarded = !before.complete && before.top !== undefined;
+  if (guarded && !refs.some((r) => mediaKey(r) === before.top)) return [];
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const r of await readMediaRefs(page, opts)) {
+  for (const r of refs) {
     const key = mediaKey(r);
-    if (type && r.type !== type) continue;
-    // Without a full snapshot, anything drawn at or below the old newest tile is an old image that was merely
-    // off-screen before. New results are listed above it.
-    if (!before.complete && before.top !== undefined && key === before.top) break;
+    if (guarded && key === before.top) break;
     if (before.has(key) || seen.has(key)) continue;
     seen.add(key);
     out.push(r.src);

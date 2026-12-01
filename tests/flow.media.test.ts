@@ -70,9 +70,9 @@ describe("media helpers", () => {
       render();
     </script>`;
 
-  it("a snapshot covers the whole virtualised grid, so old tiles drawn later are not taken as new results", async () => {
+  it("a full snapshot covers the whole virtualised grid, so old tiles drawn later are not taken as new results", async () => {
     await withPage(VIRTUAL_GRID, async (page) => {
-      const before = await snapshotKeys(page, "image");
+      const before = await snapshotKeys(page, "image", { maxPages: 100 });
       expect(before.complete).toBe(true);
       expect(before.keys.size).toBe(40);
       // Job submitted: Flow adds the new tile on top, and the grid happens to be drawn further down.
@@ -88,17 +88,70 @@ describe("media helpers", () => {
     });
   });
 
-  it("with only a partial snapshot, tiles at or below the old newest tile are never new", async () => {
+  it("the default snapshot is shallow; tiles at or below the old newest tile are never new, and a scrolled-away grid gives no answer", async () => {
     await withPage(VIRTUAL_GRID, async (page) => {
-      const before = await snapshotKeys(page, "image", { budgetMs: 1 });
+      const before = await snapshotKeys(page, "image");
       expect(before.complete).toBe(false);
+      expect(before.keys.size).toBeLessThan(40);
       expect(before.top).toBe("old-0");
+      // Grid scrolled far down after submit: the old newest tile is not drawn, so nothing can be judged new.
+      await page.evaluate(() => ((document.getElementById("grid") as HTMLElement).scrollTop = 1500));
+      await page.waitForTimeout(150);
+      expect(await newResultSrcs(page, before, "image")).toEqual([]);
       await page.evaluate(() => {
         (window as unknown as { addNew: () => void }).addNew();
         (document.getElementById("grid") as HTMLElement).scrollTop = 0;
       });
       await page.waitForTimeout(150);
       expect(await newResultSrcs(page, before, "image")).toEqual(["https://x.test/asb/new-1"]);
+    });
+  });
+
+  it("sees Flow's video tile (a <video> under /asb/ with no data-media-id) and keeps its identity when the suffix changes", async () => {
+    const html = `
+      <div role="group" aria-label="Wooden horse"><video aria-label="Generated video" src="https://x.test/asb/vidtok-1=mm,22,15?authuser=1"></video></div>
+      <img data-media-id="${A}" src="https://x.test/asb/imgtok-1=s512-rw">`;
+    await withPage(html, async (page) => {
+      const refs = await readMediaRefs(page);
+      expect(refs.map((r) => [r.type, r.id])).toEqual([["video", undefined], ["image", A]]);
+      const before = await snapshotKeys(page, "video", { maxPages: 100 });
+      expect(before.keys.size).toBe(1);
+      // Same video, other size variant: still the same identity, so not a new result.
+      await page.evaluate(() => ((document.querySelector("video") as HTMLVideoElement).src = "https://x.test/asb/vidtok-1=m18?authuser=1"));
+      expect(await newResultSrcs(page, before, "video")).toEqual([]);
+      // A second video appears: that one is new.
+      await page.evaluate(() => {
+        const v = document.createElement("video");
+        v.src = "https://x.test/asb/vidtok-2=mm,22,15?authuser=1";
+        document.body.prepend(v);
+      });
+      expect(await newResultSrcs(page, before, "video")).toEqual(["https://x.test/asb/vidtok-2=mm,22,15?authuser=1"]);
+    });
+  });
+
+  it("a video tile first drawn as a thumbnail <img> is one video; mounting its <video> later does not make a second", async () => {
+    const html = `<div role="group" aria-label="Paper boat"><flow-video-tile><img alt="Generated video thumbnail" src="https://x.test/asb/boat-tok?authuser=1"></flow-video-tile></div>`;
+    await withPage(html, async (page) => {
+      const refs = await readMediaRefs(page);
+      expect(refs.map((r) => [r.type, r.id, r.label])).toEqual([["video", undefined, "Paper boat"]]);
+      const before = await snapshotKeys(page, "video", { maxPages: 100 });
+      await page.evaluate(() => {
+        const g = document.querySelector("[role=group]") as HTMLElement;
+        const v = document.createElement("video");
+        v.src = "https://x.test/asb/boat-tok=mm,22,15?authuser=1";
+        g.querySelector("flow-video-tile")?.appendChild(v);
+      });
+      expect(await newResultSrcs(page, before, "video")).toEqual([]);
+      // A new clip appears as a thumbnail: it is new, once.
+      await page.evaluate(() => {
+        const img = document.createElement("img");
+        img.alt = "Generated video thumbnail";
+        img.src = "https://x.test/asb/new-tok?authuser=1";
+        const tile = document.createElement("flow-video-tile");
+        tile.appendChild(img);
+        document.body.prepend(tile);
+      });
+      expect(await newResultSrcs(page, before, "video")).toEqual(["https://x.test/asb/new-tok?authuser=1"]);
     });
   });
 

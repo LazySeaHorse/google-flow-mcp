@@ -42,7 +42,7 @@ export class CharacterPage implements CharacterAutomation {
     await enterText(this.page, box, input.prompt);
 
     await this.assertNotBlocked();
-    const before = await snapshotKeys(this.page);
+    const before = await snapshotKeys(this.page, undefined, { maxPages: 40 });
     await locators.submitButton.first().click();
 
     const added = await this.waitForNewCharacter(before, (input.timeout ?? 600) * 1000);

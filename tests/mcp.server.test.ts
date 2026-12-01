@@ -239,7 +239,7 @@ describe("tool surface", () => {
     const withVisual = await harness({ visualTools: true });
     const names = (await withVisual.client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual(
-      ["create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "download", "project", "resume_queue", "screenshot", "settings", "upload", "view_media"].sort()
+      ["cancel", "create_character", "edit_media", "extend_scene", "generate_image", "generate_video", "get_job", "list", "download", "project", "resume_queue", "screenshot", "settings", "upload", "view_media"].sort()
     );
 
     const without = await harness({ visualTools: false });

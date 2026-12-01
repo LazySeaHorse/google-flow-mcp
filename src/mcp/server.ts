@@ -680,6 +680,28 @@ export function createGflowMcp(deps: ServerDeps): GflowMcp {
   );
 
   server.registerTool(
+    "cancel",
+    {
+      title: "Cancel queued jobs",
+      description:
+        "Cancel jobs that have not started yet: the given job ids, or every queued job when jobs is omitted. A job that is already running cannot be stopped; it finishes (or times out) on its own.",
+      inputSchema: { jobs: z.string().optional().describe("Comma-separated job ids; omit to cancel all queued jobs") },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    },
+    (args) =>
+      guarded(async () => {
+        const ids = args.jobs
+          ? args.jobs.split(",").map((s) => s.trim()).filter(Boolean)
+          : queue.list().filter((r) => r.state === "queued").map((r) => r.id);
+        const cancelled = ids.filter((id) => queue.cancel(id));
+        const running = queue.list().filter((r) => r.state === "running").map((r) => r.id);
+        const lines = [cancelled.length > 0 ? `cancelled ${cancelled.join(",")}` : "nothing cancelled"];
+        if (running.length > 0) lines.push(`${running.join(",")} is running and cannot be stopped`);
+        return text(lines.join("\n"));
+      })
+  );
+
+  server.registerTool(
     "resume_queue",
     {
       title: "Resume queue",

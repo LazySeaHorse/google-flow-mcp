@@ -73,15 +73,21 @@ export function validateChanges(
       return { error: `Thinking level ${out.thinking} is not offered. Options: ${info.thinkingLevels.join(" ")}` };
     }
   }
+  // The resolution and length rows describe the model Flow has selected right now. When this same request picks a
+  // different model ("video omni 5s" while Veo is selected) they say nothing about the new one, so do not judge
+  // against them; the job verifies the real values after the model is switched.
+  const switching = out.model !== undefined && out.model !== info.model;
   if (out.resolution !== undefined) {
     if (mode !== "video") return { error: "Resolution (e.g. 720p) only applies to video." };
-    if (info.resolutions.length > 0 && !info.resolutions.includes(out.resolution)) {
+    if (!switching && info.resolutions.length > 0 && !info.resolutions.includes(out.resolution)) {
       return { error: `Resolution ${out.resolution} is not offered. Options: ${info.resolutions.join(" ")}` };
     }
   }
   if (out.duration !== undefined) {
     if (mode !== "video") return { error: "Duration (e.g. 8s) only applies to video." };
-    if (info.lengthRange) {
+    if (switching) {
+      // judged by the job once the model is switched
+    } else if (info.lengthRange) {
       if (out.duration < info.lengthRange.min || out.duration > info.lengthRange.max) {
         return { error: `Duration ${out.duration}s is outside ${info.lengthRange.min}-${info.lengthRange.max}s.` };
       }

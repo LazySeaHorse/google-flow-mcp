@@ -47,6 +47,8 @@ export interface DownloadOutput {
    * not the full image, and reporting it as "original" quality hid that for a whole batch of flyers.
    */
   preview?: boolean;
+  /** Flow's media id, read from the viewer's /edit/<id> URL. Videos have no id on their tile, so this is where it comes from. */
+  mediaId?: string;
 }
 
 const QUALITY_LADDER: DownloadQuality[] = ["4k", "2k", "original"];
@@ -69,9 +71,10 @@ export async function downloadResult(input: DownloadInput): Promise<DownloadOutp
     }
     if (await openViewerForResult(input.page, input.src)) {
       opened = true;
+      const viewerId = input.page.url().match(/\/edit\/([0-9a-f]{8}-[0-9a-f-]{27})/i)?.[1];
       const viaMenu = await downloadViaMenu(input);
       if (viaMenu) {
-        return viaMenu;
+        return { ...viaMenu, mediaId: viewerId };
       }
     }
     return await fallbackFetch(input);

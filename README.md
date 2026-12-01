@@ -77,9 +77,10 @@ Start a new chat after you do this. A chat that is already open does not see new
 | `upload` | Upload local png, jpg, or webp files. Returns an alias for each file. |
 | `download` | Save project images to local files, for example images made by hand in Flow. |
 | `create_character` | Make a character that you can use again. |
-| `generate_video` | Make a video. Not tested on the current Flow. |
+| `generate_video` | Make a video from a prompt. Tested with text only on Omni. Start and end frames are not tested. |
 | `extend_scene` | Make a longer video. Not tested on the current Flow. |
 | `get_job` | Get the status of one job, many jobs, or all jobs. Can wait up to 55 seconds. |
+| `cancel` | Cancel queued jobs that have not started. A running job cannot be stopped. |
 | `resume_queue` | Start the queue again after it stops. |
 | `list` | List media, characters, or scenes in the project. |
 | `view_media` | Show images. Many images become one contact sheet. |

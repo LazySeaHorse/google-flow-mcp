@@ -11,7 +11,7 @@ import {
 } from "../errors.js";
 import { artifactBasename, writeArtifactMetadata } from "../output/artifacts.js";
 import { clickTileMenuItem, downloadFromTile, downloadResult, openTileMenu, tileForMedia, type DownloadQuality } from "./download.js";
-import { type MediaSnapshot, findMediaSrc, mediaIdForSrc, mediaKey, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
+import { type MediaSnapshot, scrollGridToTop, findMediaSrc, mediaIdForSrc, mediaKey, newResultSrcs, readMediaRefs, snapshotKeys } from "./media.js";
 import type { GFlowJob } from "../jobs/schema.js";
 import type { DownloadedFile, FlowAutomation, FlowAutomationRunInput, FlowJobResult, UploadedFile } from "./types.js";
 import { flowLocators } from "./locators.js";
@@ -132,7 +132,7 @@ export class FlowPage implements FlowAutomation {
     for (let index = 0; index < Math.min(input.job.outputs, newSrcs.length); index += 1) {
       const basename = artifactBasename(input.job.id, index + 1);
       const mediaId = await mediaIdForSrc(this.page, newSrcs[index]);
-      const { assetPath, quality: savedQuality, preview } = await downloadResult({
+      const { assetPath, quality: savedQuality, preview, mediaId: viewerId } = await downloadResult({
         page: this.page,
         context,
         src: newSrcs[index],
@@ -165,7 +165,7 @@ export class FlowPage implements FlowAutomation {
         flowUrl: this.page.url(),
         status: "downloaded"
       });
-      artifacts.push({ path: assetPath, metadataPath, mediaId, type: input.job.type });
+      artifacts.push({ path: assetPath, metadataPath, mediaId: mediaId ?? viewerId, type: input.job.type });
     }
 
     if (artifacts.length === 0) {
@@ -284,7 +284,9 @@ export class FlowPage implements FlowAutomation {
     }
     if (bad.length > 0) {
       await dismissOpenLayers(this.page);
-      throw new UiContractError(`Could not apply Flow setting(s): ${bad.join(", ")}.`);
+      // Not a UiContractError: that halts the whole queue. A setting this one job cannot have (a 6 s clip on a model
+      // that only makes 8 s ones) must fail this job only, and the jobs behind it may well be fine.
+      throw new GenerationFailedError(`Could not apply Flow setting(s): ${bad.join(", ")}.`);
     }
   }
 
@@ -486,6 +488,8 @@ export class FlowPage implements FlowAutomation {
         throw new GenerationFailedError("Flow displayed a generation failed message.");
       }
 
+      // A partial snapshot is only valid with the grid at its newest end.
+      if (!before.complete) await scrollGridToTop(this.page).catch(() => undefined);
       const added = await newResultSrcs(this.page, before, type, { allowData: true });
       if (added.length >= expected) return added.slice(0, expected);
       await this.page.waitForTimeout(patient(1500));

@@ -59,7 +59,7 @@ export class EditPage implements EditAutomation {
     await enterText(this.page, editBox, input.prompt);
 
     const locators = flowLocators(this.page);
-    const before = await snapshotKeys(this.page);
+    const before = await snapshotKeys(this.page, undefined, { maxPages: 40 });
     const submit = this.page.locator("button").filter({ hasText: /arrow_forward/ }).first();
     await submit.click();
 
